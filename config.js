@@ -6,4 +6,5 @@
 window.SPLIT_IT_PAL_CONFIG = {
   googleClientId: '954999231670-jkjrflkn6s3f6hqqe33mikgf1oghg0rn.apps.googleusercontent.com',
   adminEmails: ['omkardbz123@gmail.com'],
+  apiUrl: 'https://splititpal-api.omkardbz123.workers.dev',
 };

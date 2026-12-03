@@ -1,0 +1,14 @@
+name = "splititpal-api"
+main = "src/worker.js"
+compatibility_date = "2026-06-01"
+workers_dev = true
+
+[vars]
+GOOGLE_CLIENT_ID = "954999231670-jkjrflkn6s3f6hqqe33mikgf1oghg0rn.apps.googleusercontent.com"
+SUPER_ADMINS = "omkardbz123@gmail.com"
+ALLOWED_ORIGINS = "https://omkardbz123.github.io,http://localhost:8765,http://localhost:8000"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "splititpal"
+database_id = "__DB_ID__"

@@ -56,6 +56,8 @@
   const GOOGLE_ID = String(CFG.googleClientId || '').trim();
   const GOOGLE_ON = /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/i.test(GOOGLE_ID);
 
+  const API = String(CFG.apiUrl || '').trim().replace(/\/+$/, '');
+  const API_ON = /^https:\/\/|^http:\/\/localhost/.test(API);
   const SUPER_ADMINS = (Array.isArray(CFG.adminEmails) ? CFG.adminEmails : []).map((e) => String(e).trim().toLowerCase()).filter(Boolean);
   const LOG_ACTS = ['admin.add', 'admin.del', 'trip.create', 'trip.join', 'trip.rename', 'trip.sync', 'google', 'exp.add', 'exp.edit', 'exp.del', 'exp.undo', 'pay.add', 'pay.del', 'pay.undo', 'mem.add', 'mem.edit', 'mem.del'];
   const LOG_KINDS = {
@@ -189,6 +191,7 @@
   let state = loadState();
   let saveWarned = false;
   function save() {
+    if (API_ON && state.current && !syncApplying) markDirty(state.current);
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify(state));
     } catch (e) {
@@ -224,7 +227,7 @@
     if (g.log.length > 3000) g.log.splice(0, g.log.length - 3000);
   }
   // ---- roles. Sign-in is required when a Google Client ID is set; admins come from config + per-trip list.
-  const needsSignIn = () => GOOGLE_ON && !state.account;
+  const needsSignIn = () => GOOGLE_ON && !(state.account && (!API_ON || state.account.session));
   const myEmail = () => (state.account ? state.account.email.toLowerCase() : '');
   const isSuper = () => !!myEmail() && SUPER_ADMINS.includes(myEmail());
   function isAdmin(g) {
@@ -234,6 +237,8 @@
   }
   const adminEmails = (g) => Array.from(new Set([...SUPER_ADMINS, ...(g.admins || [])]));
   function addedByMe(g, ref) {
+    const item = g.expenses.find((x) => x.id === ref) || g.payments.find((x) => x.id === ref);
+    if (item && item.addedBy) return item.addedBy.toLowerCase() === myEmail();
     const l = (g.log || []).find((x) => x.ref === ref && (x.act === 'exp.add' || x.act === 'pay.add'));
     return !!(l && l.e && l.e.toLowerCase() === myEmail());
   }
@@ -450,15 +455,16 @@
         date: /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : todayISO(),
         paid: cleanMap(e.paid, true), owed: cleanMap(e.owed, true),
         split: { type: SPLIT_TYPES.some((t) => t.id === (e.split || {}).type) ? e.split.type : 'equal', values: cleanMap((e.split || {}).values, false) },
-        notes: cleanStr(e.notes, 300), createdAt: cleanInt(e.createdAt), updatedAt: cleanInt(e.updatedAt), ...del(e),
+        notes: cleanStr(e.notes, 300), createdAt: cleanInt(e.createdAt), updatedAt: cleanInt(e.updatedAt), ...del(e), ...(e.addedBy ? { addedBy: cleanStr(e.addedBy, 80) } : {}),
       })),
       payments: (Array.isArray(g.payments) ? g.payments : []).slice(0, 5000).filter((p) => p && cleanId(p.id)).map((p) => ({
         id: p.id, from: cleanId(p.from), to: cleanId(p.to), amount: Math.max(0, cleanInt(p.amount)),
         date: /^\d{4}-\d{2}-\d{2}$/.test(p.date) ? p.date : todayISO(), note: cleanStr(p.note, 120),
-        createdAt: cleanInt(p.createdAt), updatedAt: cleanInt(p.updatedAt), ...del(p),
+        createdAt: cleanInt(p.createdAt), updatedAt: cleanInt(p.updatedAt), ...del(p), ...(p.addedBy ? { addedBy: cleanStr(p.addedBy, 80) } : {}),
       })),
       admins: (Array.isArray(g.admins) ? g.admins : []).slice(0, 50).map((e) => cleanStr(e, 80).toLowerCase()).filter((e) => /^[^\s@]+@[^\s@]+$/.test(e)),
       adminsAt: cleanInt(g.adminsAt),
+      rev: cleanInt(g.rev),
       log: (Array.isArray(g.log) ? g.log : []).slice(-3000).filter((l) => l && cleanId(l.id) && LOG_ACTS.includes(l.act)).map((l) => ({
         id: l.id, at: cleanInt(l.at), m: cleanId(l.m), n: cleanStr(l.n, 40), e: cleanStr(l.e, 80), act: l.act, ref: cleanId(l.ref), d: cleanDetail(l.d),
       })),
@@ -562,7 +568,7 @@
     return sanitizeGroup(data && data.g);
   }
   const baseUrl = () => location.origin + location.pathname;
-  const shareUrl = async (g) => `${baseUrl()}#join=${await encodeGroup(g)}`;
+  const shareUrl = async (g) => (API_ON ? `${baseUrl()}#trip=${g.id}` : `${baseUrl()}#join=${await encodeGroup(g)}`);
   const linkCache = {};
   let linkSeq = 0;
   function refreshLink(g) {
@@ -819,7 +825,7 @@
         <header class="topbar">
           <button type="button" class="trip-switch" data-act="switch-trip" aria-label="Switch trip. Current: ${esc(g.name)}">
             <span class="t-emoji" aria-hidden="true">${esc(g.emoji)}</span>
-            <span class="t-text"><span class="t-name">${esc(g.name)}</span><span class="t-sub">${ms.length} ${ms.length === 1 ? 'person' : 'people'}</span></span>
+            <span class="t-text"><span class="t-name">${esc(g.name)}</span><span class="t-sub">${ms.length} ${ms.length === 1 ? 'person' : 'people'}<span data-sync>${syncLabel() ? `, ${syncLabel()}` : ''}</span></span></span>
             ${I.down(18)}
           </button>
           <button type="button" class="icon-btn" data-act="share-trip" aria-label="Share trip with friends" title="Share trip">${I.share()}</button>
@@ -1760,14 +1766,14 @@
     const short = url.length < 2300;
     openSheet({
       title: 'Share trip',
-      body: `<p style="margin-bottom:12px">Friends who open this link get a copy of <b>${esc(g.name)}</b>. Later, when they share their link back, open it here and their new expenses merge in.</p>
+      body: `<p style="margin-bottom:12px">${API_ON ? `Friends who open this link and sign in join <b>${esc(g.name)}</b>. Everyone’s changes sync automatically.` : `Friends who open this link get a copy of <b>${esc(g.name)}</b>. Later, when they share their link back, open it here and their new expenses merge in.`}</p>
         ${short ? `<div class="qr-box" role="img" aria-label="QR code with the trip link">${qrSvg(url)}</div><p class="qr-caption">Sitting together? Let them scan this.</p>` : ''}
         <div class="stack">
           ${canNative ? `<button type="button" class="btn primary block" data-act="native-share">${I.share(18)}Share link</button>` : ''}
           <a class="btn ${canNative ? '' : 'primary'} block" href="${esc(waLink(`${g.emoji} ${g.name} expenses on ${APP_NAME}. Open to see and add: ${url}`))}" target="_blank" rel="noopener">${I.chat(18)}Send on WhatsApp</a>
           <button type="button" class="btn block" data-act="copy" data-text="${esc(url)}">${I.copy(18)}Copy link</button>
         </div>
-        <p class="hint" style="margin-top:12px">The link holds the whole trip, so send a fresh one after adding expenses.</p>`,
+        <p class="hint" style="margin-top:12px">${API_ON ? 'Everyone who joins sees changes live. Send this link once.' : 'The link holds the whole trip, so send a fresh one after adding expenses.'}</p>`,
       onMount(wrap) {
         const b = $('[data-act="native-share"]', wrap);
         if (b) b.addEventListener('click', async (e) => {
@@ -1975,6 +1981,12 @@
         sub: String(c.sub || ''), email: String(c.email).slice(0, 80).toLowerCase(), name: cleanStr(c.name || c.given_name || c.email, 40),
         given: cleanStr(c.given_name || '', 30), picture: cleanPic(c.picture), at: now(),
       };
+      if (API_ON) {
+        apiCall('POST', '/auth', { credential: resp.credential }, true)
+          .then((r) => { state.account.session = r.token; save(); afterSignIn(); pullAll(); })
+          .catch((e) => { state.account = null; toast(`Couldn’t sign in: ${e.message}`); render(); });
+        return;
+      }
       afterSignIn();
     } catch (e) {
       toast('Google sign-in didn’t work. Try again.');
@@ -2010,8 +2022,10 @@
     if (meInput && !meInput.value) meInput.value = a.given || a.name;
     toast(`Signed in as ${a.name}${isSuper() ? ' (admin)' : ''}`);
     if (pendingJoin) { const code = pendingJoin; pendingJoin = null; setTimeout(() => openImport(code), 120); }
+    if (pendingTrip) { const id = pendingTrip; pendingTrip = null; setTimeout(() => joinById(id), 300); }
   }
   function signOut() {
+    if (API_ON && state.account && state.account.session) apiCall('DELETE', '/auth').catch(() => {});
     try { if (window.google && window.google.accounts) window.google.accounts.id.disableAutoSelect(); } catch (e) { /* ignore */ }
     state.account = null;
     save();
@@ -2026,11 +2040,12 @@
     return '<div class="gslot" data-gbtn="continue_with"><span class="hint">Loading Google sign-in…</span></div>';
   }
   let pendingJoin = null;
+  let pendingTrip = null;
   function renderGate() {
     return `<div class="welcome gate">
       <div class="brand">${brandMark()}<span class="brand-name">${APP_NAME}</span></div>
-      <h1>${pendingJoin ? 'You’re invited to a trip.' : 'Trip ka hisaab, sorted.'}</h1>
-      <p class="lede">${pendingJoin ? 'Sign in with Google to open it. Your group will see your name next to anything you add or change.' : 'Sign in with Google to start. Everyone’s name shows next to what they add, edit or delete, so the hisaab stays honest.'}</p>
+      <h1>${pendingJoin || pendingTrip ? 'You’re invited to a trip.' : 'Trip ka hisaab, sorted.'}</h1>
+      <p class="lede">${pendingJoin || pendingTrip ? 'Sign in with Google to open it. Your group will see your name next to anything you add or change.' : 'Sign in with Google to start. Everyone’s name shows next to what they add, edit or delete, so the hisaab stays honest.'}</p>
       <div class="card gate-card"><div class="gslot" data-gbtn="continue_with"><span class="hint">Loading Google sign-in…</span></div>
       <p class="hint">Only your name, email and profile photo are used. Nothing is posted to your Google account.</p></div>
     </div>`;
@@ -2129,8 +2144,145 @@
           ${people.length > 1 ? `<select data-act-change="log-who" aria-label="Filter by person"><option value="all">Everyone</option>${people.map((p) => `<option value="${esc(p.k)}" ${ui.logWho === p.k ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : ''}
         </div>
         <div class="panel">${list || '<p class="hint" style="padding:14px 0">Nothing matches this filter.</p>'}</div>
-        <p class="hint" style="margin-top:10px">Logs travel with the trip link, so you see your friends’ changes after they share their link and you open it.</p>
+        <p class="hint" style="margin-top:10px">${API_ON ? 'Every change is checked and saved by the server with the person’s Google account.' : 'Logs travel with the trip link, so you see your friends’ changes after they share their link and you open it.'}</p>
       </section>`;
+  }
+
+
+  // -------------------------------------------------------------- cloud sync
+  let syncApplying = false;
+  const dirty = new Set();
+  const pushing = new Set();
+  let pushTimer = null;
+  const sync = { status: 'idle', at: 0 };
+  function setSync(st) {
+    sync.status = st;
+    if (st === 'ok') sync.at = now();
+    const el = $('[data-sync]');
+    if (el) el.textContent = syncLabel() ? `, ${syncLabel()}` : '';
+  }
+  function syncLabel() {
+    if (!API_ON || !state.account) return '';
+    return { ok: 'synced', busy: 'syncing…', off: 'offline, will sync', err: 'not synced', idle: '' }[sync.status] || '';
+  }
+  async function apiCall(method, path, body, noAuth) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (!noAuth && state.account && state.account.session) headers.Authorization = `Bearer ${state.account.session}`;
+    let r;
+    try {
+      r = await fetch(API + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    } catch (e) { const err = new Error('No internet'); err.offline = true; throw err; }
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 401 && !noAuth) {
+      state.account = null;
+      syncApplying = true; save(); syncApplying = false;
+      render();
+      toast('Please sign in again to keep syncing.');
+    }
+    if (!r.ok) { const err = new Error(data.error || `Error ${r.status}`); err.status = r.status; throw err; }
+    return data;
+  }
+  function markDirty(id) {
+    dirty.add(id);
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(flush, 700);
+  }
+  async function flush() {
+    if (!API_ON || !state.account || !state.account.session) return;
+    for (const id of Array.from(dirty)) {
+      if (!state.groups[id]) { dirty.delete(id); continue; }
+      if (pushing.has(id)) continue;
+      dirty.delete(id);
+      pushing.add(id);
+      setSync('busy');
+      try {
+        const r = await apiCall('PUT', `/trips/${id}`, { trip: slimGroup(state.groups[id]) });
+        applyServer(r.trip, dirty.has(id));
+        if (r.rejected) toast('Some changes were undone: only admins, or whoever added an entry, can change it.');
+        setSync('ok');
+      } catch (e) {
+        dirty.add(id);
+        setSync(e.offline ? 'off' : 'err');
+        if (e.status === 403 || e.status === 400) dirty.delete(id);
+      } finally {
+        pushing.delete(id);
+      }
+    }
+    if (dirty.size) { clearTimeout(pushTimer); pushTimer = setTimeout(flush, sync.status === 'off' || sync.status === 'err' ? 8000 : 500); }
+  }
+  /** Server copy is the truth; keep local edits made while the request was in flight. */
+  function applyServer(doc, keepLocal) {
+    if (!doc) return;
+    let inc;
+    try { inc = sanitizeGroup(doc); } catch (e) { return; }
+    const local = state.groups[inc.id];
+    if (local) {
+      // Update in place: open forms hold a reference to this object.
+      if (keepLocal) mergeGroup(local, inc);
+      else { Object.keys(local).forEach((k) => delete local[k]); Object.assign(local, inc); }
+    } else state.groups[inc.id] = inc;
+    state.groups[inc.id].rev = doc.rev;
+    if (!state.order.includes(inc.id)) state.order.push(inc.id);
+    const a = state.account;
+    const g = state.groups[inc.id];
+    if (a && !meOf(g)) {
+      const m = members(g).find((x) => x.gEmail && x.gEmail.toLowerCase() === a.email);
+      if (m) state.me[g.id] = m.id;
+    }
+    syncApplying = true; save(); syncApplying = false;
+    if (!sheetStack.length || inc.id !== state.current) render();
+    else if (inc.id === state.current) { const v = $('#view'); if (v && G()) { v.innerHTML = renderTab(G()); bindView(G()); } }
+  }
+  async function pullAll() {
+    if (!API_ON || !state.account || !state.account.session) return;
+    try {
+      setSync('busy');
+      const r = await apiCall('GET', '/trips');
+      const remote = new Set();
+      r.trips.forEach((t) => { remote.add(t.id); applyServer(t, true); });
+      Object.keys(state.groups).forEach((id) => { if (!remote.has(id)) markDirty(id); });
+      if (!state.current && state.order.length) { state.current = state.order[0]; render(); }
+      setSync('ok');
+    } catch (e) { setSync(e.offline ? 'off' : 'err'); }
+  }
+  async function pullCurrent() {
+    const g = G();
+    if (!API_ON || !g || !state.account || !state.account.session || pushing.has(g.id) || dirty.has(g.id) || document.hidden) return;
+    try {
+      const r = await apiCall('GET', `/trips/${g.id}?rev=${g.rev || 0}`);
+      if (r.trip) applyServer(r.trip, false);
+      setSync('ok');
+    } catch (e) {
+      if (e.status === 404 || e.status === 403) markDirty(g.id);
+      else setSync(e.offline ? 'off' : 'err');
+    }
+  }
+  async function joinById(id) {
+    if (!API_ON) return;
+    try {
+      toast('Opening trip…');
+      const r = await apiCall('POST', `/trips/${id}/join`);
+      const isNew = !state.groups[id];
+      applyServer(r.trip, true);
+      state.current = id;
+      state.order = [id, ...state.order.filter((x) => x !== id)];
+      const g = G();
+      if (isNew) {
+        if (meOf(g)) logEvent(g, 'trip.join', '', {});
+        else setTimeout(() => toast('Tap your name on the Expenses tab so the group knows who you are.'), 1500);
+      }
+      save();
+      ui.tab = 'expenses';
+      render();
+      toast(`${g.name} opened`);
+    } catch (e) {
+      toast(e.message || 'Couldn’t open the trip.');
+    }
+  }
+  if (API_ON) {
+    setInterval(pullCurrent, 12000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { pullCurrent(); flush(); } });
+    window.addEventListener('online', () => { flush(); pullCurrent(); });
   }
 
   // ------------------------------------------------------------------ actions
@@ -2157,6 +2309,7 @@
     'delete-trip': () => confirmDeleteTrip(),
     'delete-trip-yes': () => {
       const g = G();
+      if (API_ON && state.account) apiCall('DELETE', `/trips/${g.id}/access`).catch(() => {});
       delete state.groups[g.id];
       delete state.me[g.id];
       state.order = state.order.filter((x) => x !== g.id);
@@ -2293,6 +2446,13 @@
   }
 
   function handleHash() {
+    const t = location.hash.match(/trip=([a-z0-9]{1,40})/i);
+    if (t) {
+      try { history.replaceState(history.state, '', location.pathname + location.search); } catch (e) { /* ignore */ }
+      if (needsSignIn()) { pendingTrip = t[1]; render(); return; }
+      joinById(t[1]);
+      return;
+    }
     const m = location.hash.match(/join=([A-Za-z0-9_-]+)/);
     if (!m) return;
     const code = m[1];
@@ -2304,10 +2464,11 @@
 
   render();
   handleHash();
+  if (API_ON && state.account && state.account.session) pullAll();
   if (needsSignIn() && !inAppBrowser()) {
     setTimeout(() => loadGis().then(() => { try { window.google.accounts.id.prompt(); } catch (e) { /* ignore */ } }).catch(() => {}), 900);
   }
 
   // Exposed for automated tests only.
-  window.__sip = { onGoogleCredential, isAdmin, evalAmount, distribute, computeOwed, simplify, pairwise, balances, mergeGroup, sanitizeGroup, encodeGroup, decodeGroup, get state() { return state; } };
+  window.__sip = { flush, pullAll, onGoogleCredential, isAdmin, evalAmount, distribute, computeOwed, simplify, pairwise, balances, mergeGroup, sanitizeGroup, encodeGroup, decodeGroup, get state() { return state; } };
 })();
