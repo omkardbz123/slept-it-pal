@@ -229,6 +229,13 @@ async function putTrip(req, env, user, id) {
 
   const existing = await env.DB.prepare('SELECT kind, id, data, updated_at, created_by FROM items WHERE trip_id = ?').bind(id).all();
   const have = new Map(existing.results.map((r) => [`${r.kind}:${r.id}`, r]));
+  // Which member each Google account is linked to: one person per account.
+  const linkedTo = new Map();
+  for (const r of existing.results) {
+    if (r.kind !== 'member') continue;
+    const d = parse(r.data, {});
+    if (d.gEmail && !d.deleted) linkedTo.set(String(d.gEmail).toLowerCase(), r.id);
+  }
   for (const [key, kind] of Object.entries(KINDS)) {
     for (const it of Array.isArray(inc[key]) ? inc[key].slice(0, 5000) : []) {
       if (!it || !/^[a-z0-9]{1,40}$/i.test(it.id || '')) continue;
@@ -245,6 +252,12 @@ async function putTrip(req, env, user, id) {
       }
       if (updated <= row.updated_at) continue;
       if (!allowed(kind, row, rec, E, isAdmin)) { rejected++; continue; }
+      if (kind === 'member') {
+        const g = String(rec.gEmail || '').toLowerCase();
+        const other = g && linkedTo.get(g);
+        if (other && other !== it.id && !rec.deleted) { rejected++; continue; } // that Gmail already belongs to another name
+        if (g) linkedTo.set(g, it.id);
+      }
       stmts.push(env.DB.prepare('UPDATE items SET data = ?, updated_at = ?, rev = ? WHERE trip_id = ? AND kind = ? AND id = ?').bind(data, updated, rev, id, kind, it.id));
     }
   }
@@ -267,12 +280,15 @@ async function putTrip(req, env, user, id) {
 
 function allowed(kind, row, rec, E, isAdmin) {
   if (isAdmin) return true;
-  if (row.created_by === E) return kind !== 'member' || !rec.deleted;
-  if (kind === 'member') {
-    const old = parse(row.data, {});
-    const oldG = String(old.gEmail || '').toLowerCase();
-    const newG = String(rec.gEmail || '').toLowerCase();
-    if (rec.deleted) return false;
+  if (kind !== 'member') return row.created_by === E; // expenses and payments: only whoever added them
+  const old = parse(row.data, {});
+  const oldG = String(old.gEmail || '').toLowerCase();
+  const newG = String(rec.gEmail || '').toLowerCase();
+  if (rec.deleted) return false; // only admins remove people
+  if (newG !== oldG && newG !== E) return false; // only admins link someone else's Gmail
+  if (row.created_by === E && oldG !== E && oldG) return false; // you added them, but they're linked to someone else now
+  if (row.created_by === E) return true;
+  {
     if (oldG === E) return newG === E; // your own profile
     if (!oldG && newG === E) return true; // claiming your name
   }

@@ -260,8 +260,11 @@
     if (a.amount !== b.amount) out.push(`amount ${fmt(a.amount)} → ${fmt(b.amount)}`);
     if (a.cat !== b.cat) out.push(`category ${(CAT[b.cat] || CAT.other).label}`);
     if (a.date !== b.date) out.push(`date ${shortDate(a.date)} → ${shortDate(b.date)}`);
-    if (!sameMap(a.paid, b.paid)) out.push(`paid by ${Object.keys(b.paid).map((id) => nameOf(g, id)).join(' & ')}`);
-    if (a.split.type !== b.split.type || !sameMap(a.owed, b.owed)) out.push('who shares it');
+    const keys = (o) => Object.keys(o || {}).filter((k) => o[k]).sort().join();
+    const scaled = a.amount !== b.amount;
+    if (scaled ? keys(a.paid) !== keys(b.paid) : !sameMap(a.paid, b.paid)) out.push(`paid by ${Object.keys(b.paid).map((id) => nameOf(g, id)).join(' & ')}`);
+    if (a.split.type !== b.split.type) out.push(`split ${({ equal: 'equally', exact: 'by amounts', percent: 'by %', shares: 'by shares' })[b.split.type]}`);
+    else if (scaled ? keys(a.owed) !== keys(b.owed) || (b.split.type !== 'equal' && JSON.stringify(a.split.values) !== JSON.stringify(b.split.values)) : !sameMap(a.owed, b.owed)) out.push('who shares it');
     if ((a.notes || '') !== (b.notes || '')) out.push('note');
     return out.join(', ');
   }
@@ -1161,7 +1164,7 @@
         <div class="panel">
           ${ms.map((m) => `<button type="button" class="row" data-act="edit-member" data-id="${m.id}">
             ${avatarHTML(m.name, m.gPic)}
-            <span class="r-main"><span class="r-title">${esc(m.name)}${m.id === me ? '<span class="tag">You</span>' : ''}</span><span class="r-sub">${m.upi ? `UPI ${esc(m.upi)}` : 'No UPI ID yet'}${m.phone ? `, ${esc(m.phone)}` : ''}</span>${m.gEmail ? `<span class="r-sub">Google: ${esc(m.gEmail)}</span>` : ''}</span>
+            <span class="r-main"><span class="r-title">${esc(m.name)}${m.id === me ? '<span class="tag">You</span>' : ''}${GOOGLE_ON && m.gEmail && adminEmails(g).includes(m.gEmail.toLowerCase()) ? ' <span class="tag">Admin</span>' : ''}</span><span class="r-sub">${m.upi ? `UPI ${esc(m.upi)}` : 'No UPI ID yet'}${m.phone ? `, ${esc(m.phone)}` : ''}</span>${m.gEmail ? `<span class="r-sub">Google: ${esc(m.gEmail)}</span>` : ''}</span>
             <span class="r-end hint">Edit</span>
           </button>`).join('') || '<p class="hint" style="padding:14px 0">No one here yet.</p>'}
         </div>
@@ -1504,7 +1507,7 @@
   function historyHTML(g, ref) {
     const hist = (g.log || []).filter((l) => l.ref === ref).sort((a, b) => a.at - b.at);
     if (!hist.length) return '';
-    const verb = (l) => ({ 'exp.add': 'added it', 'exp.del': 'deleted it', 'exp.undo': 'restored it', 'pay.add': 'recorded it', 'pay.del': 'deleted it', 'pay.undo': 'restored it' }[l.act] || (l.act === 'exp.edit' ? `changed ${(l.d && l.d.x) || 'it'}` : logText(g, l)));
+    const verb = (l) => ({ 'mem.add': 'added them', 'mem.del': 'removed them', 'admin.add': 'made them admin', 'admin.del': 'removed them as admin', google: 'linked Google account', 'exp.add': 'added it', 'exp.del': 'deleted it', 'exp.undo': 'restored it', 'pay.add': 'recorded it', 'pay.del': 'deleted it', 'pay.undo': 'restored it' }[l.act] || (l.act === 'exp.edit' ? `changed ${(l.d && l.d.x) || 'it'}` : logText(g, l)));
     return `<div class="detail-list"><h3>History</h3>${hist.map((l) => `<div class="hist-row">${avatarHTML(logName(g, l), logPic(g, l), 'sm')}<span><b>${esc(logName(g, l))}</b> ${esc(verb(l))}<br><span class="hint">${esc(whenOf(l.at))}${l.e ? `, ${esc(l.e)}` : ''}</span></span></div>`).join('')}</div>`;
   }
 
@@ -1665,12 +1668,16 @@
         <label class="field"><span>Name</span><input name="name" maxlength="30" value="${esc(m ? m.name : '')}" placeholder="Name" autocomplete="off" autofocus></label>
         <label class="field"><span>UPI ID (optional)</span><input name="upi" maxlength="60" value="${esc(m ? m.upi : '')}" placeholder="name@okaxis" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="email"><span class="hint">So friends can pay them with one tap.</span></label>
         <label class="field"><span>WhatsApp number (optional)</span><input type="tel" name="phone" maxlength="15" value="${esc(m ? m.phone : '')}" placeholder="98XXXXXXXX" autocomplete="off"><span class="hint">For reminders. 10-digit Indian numbers get +91 added.</span></label>
+        ${GOOGLE_ON && isAdmin(g) ? `<label class="field"><span>Gmail (optional)</span><input type="email" name="gmail" maxlength="80" value="${esc(m ? m.gEmail || '' : '')}" placeholder="friend@gmail.com" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="email"><span class="hint">Links this name to their Google account, so they can be made admin before they sign in.</span></label>`
+          : m && m.gEmail ? `<div class="kv" style="margin-bottom:14px"><span>Google account</span><span>${esc(m.gEmail)}</span></div>` : ''}
+        ${m && GOOGLE_ON ? memberAdminHTML(g, m) : ''}
         <p class="form-error" data-error role="alert"></p>
         <div class="stack">
           <button type="submit" class="btn primary block">${m ? 'Save' : 'Add person'}</button>
           ${m && meOf(g) !== m.id ? `<button type="button" class="btn block" data-act="set-me" data-id="${m.id}">This is me</button>` : ''}
           ${m && !isAdmin(g) ? '' : m ? (canDelete ? `<button type="button" class="btn danger block" data-act="delete-member" data-id="${m.id}">Remove ${esc(m.name)}</button>` : '<p class="hint">People who are part of an expense or payment can’t be removed. Delete or edit those entries first.</p>') : ''}
         </div>
+        ${m ? historyHTML(g, m.id) : ''}
       </form>`,
       onMount(wrap) {
         const form = $('form', wrap);
@@ -1685,18 +1692,23 @@
           if (members(g).some((x) => x.id !== (m && m.id) && x.name.toLowerCase() === name.toLowerCase())) { err.textContent = `There’s already a ${name} on this trip. Add an initial to tell them apart.`; return; }
           if (upi && !UPI_RE.test(upi)) { err.textContent = 'That UPI ID doesn’t look right. It should look like name@bank.'; el.upi.focus(); return; }
           if (phone && phone.replace(/\D/g, '').length < 10) { err.textContent = 'Enter a full phone number, or leave it empty.'; el.phone.focus(); return; }
+          const gmail = el.gmail ? el.gmail.value.trim().toLowerCase() : (m ? m.gEmail || '' : '');
+          if (gmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gmail)) { err.textContent = 'Enter a full Gmail address, or leave it empty.'; el.gmail.focus(); return; }
+          if (gmail && members(g).some((x) => x.id !== (m && m.id) && (x.gEmail || '').toLowerCase() === gmail)) { err.textContent = 'Another person on this trip already uses that Gmail.'; return; }
           const t = now();
           if (m) {
             const changes = [];
+            if ((m.gEmail || '').toLowerCase() !== gmail) changes.push(gmail ? `linked ${name} to ${gmail}` : `unlinked ${name}’s Google account`);
             if (m.name !== name) changes.push(`renamed ${m.name} to ${name}`);
             if ((m.upi || '') !== upi) changes.push(upi ? `${m.upi ? 'changed' : 'added'} ${name}’s UPI ID to ${upi}` : `removed ${name}’s UPI ID`);
             if ((m.phone || '') !== phone) changes.push(phone ? `updated ${name}’s WhatsApp number` : `removed ${name}’s WhatsApp number`);
+            if ((m.gEmail || '').toLowerCase() !== gmail) { m.gEmail = gmail; if (!gmail) m.gPic = ''; }
             Object.assign(m, { name, upi, phone, updatedAt: t });
             if (changes.length) logEvent(g, 'mem.edit', m.id, { t: name, x: changes.join(', ') });
           } else {
             const nid = uid();
-            g.members.push({ id: nid, name, upi, phone, updatedAt: t });
-            logEvent(g, 'mem.add', nid, { t: name });
+            g.members.push({ id: nid, name, upi, phone, ...(gmail ? { gEmail: gmail } : {}), updatedAt: t });
+            logEvent(g, 'mem.add', nid, { t: gmail ? `${name} (${gmail})` : name });
           }
           save();
           closeSheet();
@@ -2096,6 +2108,16 @@
         <form class="adder" data-admin-form style="margin-top:12px"><input name="email" type="email" inputmode="email" autocapitalize="off" placeholder="Or add by Gmail address" aria-label="Gmail address of new admin"><button type="submit" class="btn">Add admin</button></form>` : '<p class="hint" style="margin-top:8px">Everyone can add expenses and edit their own. Only admins can change or delete other people’s entries, edit others’ UPI IDs, remove people or rename the trip.</p>'}
     </section>`;
   }
+  function memberAdminHTML(g, m) {
+    const email = (m.gEmail || '').toLowerCase();
+    const admin = !!email && adminEmails(g).includes(email);
+    const main = admin && SUPER_ADMINS.includes(email);
+    if (!isAdmin(g)) return admin ? '<p style="margin-bottom:14px"><span class="tag">Admin</span></p>' : '';
+    if (!email) return '<p class="hint" style="margin-bottom:14px">Add their Gmail above to be able to make them an admin.</p>';
+    return `<div class="kv" style="margin-bottom:14px"><span>Admin ${admin ? '<span class="tag">Yes</span>' : ''}</span><span>${main ? '<span class="hint">Main admin</span>'
+      : admin ? `<button type="button" class="btn small" data-act="remove-admin" data-email="${esc(email)}">Remove admin</button>`
+      : `<button type="button" class="btn small marigold" data-act="make-admin" data-email="${esc(email)}">Make admin</button>`}</span></div>`;
+  }
   function addAdmin(g, email) {
     email = String(email || '').trim().toLowerCase();
     if (!isAdmin(g)) return toast('Only admins can do that.');
@@ -2105,6 +2127,7 @@
     const m = members(g).find((x) => x.gEmail && x.gEmail.toLowerCase() === email);
     logEvent(g, 'admin.add', m ? m.id : '', { t: m ? `${m.name} (${email})` : email });
     save();
+    closeAllSheets();
     render();
     toast(`${m ? m.name : email} is now an admin`);
   }
@@ -2114,6 +2137,7 @@
     const m = members(g).find((x) => x.gEmail && x.gEmail.toLowerCase() === email);
     logEvent(g, 'admin.del', m ? m.id : '', { t: m ? `${m.name} (${email})` : email });
     save();
+    closeAllSheets();
     render();
     toast('Admin removed');
   }
@@ -2341,6 +2365,10 @@
     remind: (d) => remind(d.from, d.to, Number(d.amt)),
     'set-me': (d) => {
       const g = G();
+      const mine = state.account && members(g).find((m) => m.id !== d.id && (m.gEmail || '').toLowerCase() === myEmail());
+      if (mine && !isAdmin(g)) { toast(`Your Google account is already linked to ${mine.name}. Ask an admin to change it.`); return; }
+      const target = member(g, d.id);
+      if (state.account && target && target.gEmail && target.gEmail.toLowerCase() !== myEmail()) { toast(`${target.name} is linked to another Google account.`); return; }
       state.me[g.id] = d.id;
       if (state.account) linkGoogle(g, d.id);
       const already = (g.log || []).some((l) => (l.act === 'trip.join' || l.act === 'trip.create') && (l.m === d.id || (l.e && l.e === myEmail())));
