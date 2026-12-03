@@ -52,6 +52,26 @@
   ];
   const MAX_PAISE = 1e9; // ₹1 crore
 
+  const CFG = window.SPLIT_IT_PAL_CONFIG || {};
+  const GOOGLE_ID = String(CFG.googleClientId || '').trim();
+  const GOOGLE_ON = /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/i.test(GOOGLE_ID);
+
+  const SUPER_ADMINS = (Array.isArray(CFG.adminEmails) ? CFG.adminEmails : []).map((e) => String(e).trim().toLowerCase()).filter(Boolean);
+  const LOG_ACTS = ['admin.add', 'admin.del', 'trip.create', 'trip.join', 'trip.rename', 'trip.sync', 'google', 'exp.add', 'exp.edit', 'exp.del', 'exp.undo', 'pay.add', 'pay.del', 'pay.undo', 'mem.add', 'mem.edit', 'mem.del'];
+  const LOG_KINDS = {
+    joins: ['trip.create', 'trip.join', 'google'],
+    expenses: ['exp.add', 'exp.edit', 'exp.del', 'exp.undo'],
+    payments: ['pay.add', 'pay.del', 'pay.undo'],
+    people: ['mem.add', 'mem.edit', 'mem.del', 'google', 'admin.add', 'admin.del'],
+  };
+  const LOG_ICON = {
+    'trip.create': '🎒', 'trip.join': '👋', 'trip.rename': '✏️', 'trip.sync': '🔄', google: '🔐',
+    'exp.add': '🧾', 'exp.edit': '✏️', 'exp.del': '🗑️', 'exp.undo': '↩️',
+    'pay.add': '💸', 'pay.del': '🗑️', 'pay.undo': '↩️',
+    'mem.add': '🙋', 'mem.edit': '✏️', 'mem.del': '🚪', 'admin.add': '⭐', 'admin.del': '☆',
+  };
+  const LOG_SHARE_LIMIT = 300;
+
   // -------------------------------------------------------------------- utils
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -151,7 +171,7 @@
 
   // ------------------------------------------------------------------ storage
   function blankState() {
-    return { version: 1, groups: {}, order: [], current: null, me: {}, settings: { theme: 'auto', simplify: true } };
+    return { version: 1, groups: {}, order: [], current: null, me: {}, account: null, settings: { theme: 'auto', simplify: true, hideNudge: false } };
   }
   function loadState() {
     try {
@@ -191,12 +211,92 @@
   };
   const youOr = (g, id, you = 'You') => (id === meOf(g) ? you : nameOf(g, id));
 
+  /** Who is making this change on this phone: their trip name, plus Google email if signed in. */
+  function actor(g) {
+    const me = meOf(g);
+    const a = state.account;
+    return { m: me || '', n: me ? nameOf(g, me) : a ? a.name : 'Someone', e: a ? a.email : '' };
+  }
+  function logEvent(g, act, ref, d) {
+    if (!Array.isArray(g.log)) g.log = [];
+    const a = actor(g);
+    g.log.push({ id: uid(), at: now(), m: a.m, n: a.n, e: a.e, act, ref: ref || '', d: d || {} });
+    if (g.log.length > 3000) g.log.splice(0, g.log.length - 3000);
+  }
+  // ---- roles. Sign-in is required when a Google Client ID is set; admins come from config + per-trip list.
+  const needsSignIn = () => GOOGLE_ON && !state.account;
+  const myEmail = () => (state.account ? state.account.email.toLowerCase() : '');
+  const isSuper = () => !!myEmail() && SUPER_ADMINS.includes(myEmail());
+  function isAdmin(g) {
+    if (!GOOGLE_ON) return true;
+    const e = myEmail();
+    return !!e && (SUPER_ADMINS.includes(e) || (g.admins || []).includes(e));
+  }
+  const adminEmails = (g) => Array.from(new Set([...SUPER_ADMINS, ...(g.admins || [])]));
+  function addedByMe(g, ref) {
+    const l = (g.log || []).find((x) => x.ref === ref && (x.act === 'exp.add' || x.act === 'pay.add'));
+    return !!(l && l.e && l.e.toLowerCase() === myEmail());
+  }
+  const canChange = (g, ref) => isAdmin(g) || addedByMe(g, ref);
+  const canEditMember = (g, id) => isAdmin(g) || id === meOf(g);
+  const NO_PERM = 'Only admins, or whoever added it, can change this.';
+  function setAdmins(g, list) {
+    g.admins = Array.from(new Set(list.map((e) => e.toLowerCase()))).slice(0, 50);
+    g.adminsAt = now();
+  }
+
+  const sameMap = (x, y) => {
+    const a = Object.entries(x || {}).filter(([, v]) => v).sort(), b = Object.entries(y || {}).filter(([, v]) => v).sort();
+    return JSON.stringify(a) === JSON.stringify(b);
+  };
+  function diffExpense(g, a, b) {
+    const out = [];
+    if (a.desc !== b.desc) out.push(`name “${a.desc}” → “${b.desc}”`);
+    if (a.amount !== b.amount) out.push(`amount ${fmt(a.amount)} → ${fmt(b.amount)}`);
+    if (a.cat !== b.cat) out.push(`category ${(CAT[b.cat] || CAT.other).label}`);
+    if (a.date !== b.date) out.push(`date ${shortDate(a.date)} → ${shortDate(b.date)}`);
+    if (!sameMap(a.paid, b.paid)) out.push(`paid by ${Object.keys(b.paid).map((id) => nameOf(g, id)).join(' & ')}`);
+    if (a.split.type !== b.split.type || !sameMap(a.owed, b.owed)) out.push('who shares it');
+    if ((a.notes || '') !== (b.notes || '')) out.push('note');
+    return out.join(', ');
+  }
+  const logName = (g, l) => (l.m && member(g, l.m) ? nameOf(g, l.m) : l.n || 'Someone');
+  const logPic = (g, l) => {
+    const m = l.m && member(g, l.m);
+    return (m && m.gPic) || '';
+  };
+  function logText(g, l) {
+    const d = l.d || {};
+    switch (l.act) {
+      case 'trip.create': return `created the trip${d.n ? ` with ${d.n} ${d.n === 1 ? 'person' : 'people'}` : ''}`;
+      case 'trip.join': return 'joined the trip';
+      case 'trip.rename': return `renamed the trip to ${d.t || ''}`;
+      case 'trip.sync': return `synced ${d.n || 0} update${d.n === 1 ? '' : 's'} from a shared link`;
+      case 'google': return `signed in with Google${d.t ? ` as ${d.t}` : ''}`;
+      case 'exp.add': return `added ${d.t}, ${fmt(d.a)}`;
+      case 'exp.edit': return `edited ${d.t}${d.x ? `: ${d.x}` : ''}`;
+      case 'exp.del': return `deleted ${d.t}, ${fmt(d.a)}`;
+      case 'exp.undo': return `restored ${d.t}`;
+      case 'pay.add': return `recorded ${d.f} paid ${d.to} ${fmt(d.a)}`;
+      case 'pay.del': return `deleted the payment ${d.f} → ${d.to}, ${fmt(d.a)}`;
+      case 'pay.undo': return `restored the payment ${d.f} → ${d.to}`;
+      case 'mem.add': return `added ${d.t} to the trip`;
+      case 'mem.edit': return d.x || `updated ${d.t}`;
+      case 'mem.del': return `removed ${d.t} from the trip`;
+      case 'admin.add': return `made ${d.t} an admin`;
+      case 'admin.del': return `removed ${d.t} as admin`;
+      default: return 'made a change';
+    }
+  }
+  const timeOf = (at) => new Date(at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+  const whenOf = (at) => `${shortDate(isoDate(new Date(at)))}, ${timeOf(at)}`;
+
   function newGroup(name, emoji, names) {
     const t = now();
     const g = {
       id: uid(), name, emoji, createdAt: t, metaAt: t,
       members: names.map((n) => ({ id: uid(), name: n, upi: '', phone: '', updatedAt: t })),
-      expenses: [], payments: [],
+      expenses: [], payments: [], log: [], admins: myEmail() ? [myEmail()] : [], adminsAt: t,
     };
     state.groups[g.id] = g;
     state.order = [g.id, ...state.order.filter((x) => x !== g.id)];
@@ -341,6 +441,7 @@
       metaAt: cleanInt(g.metaAt),
       members: (Array.isArray(g.members) ? g.members : []).slice(0, 200).filter((m) => m && cleanId(m.id)).map((m) => ({
         id: m.id, name: cleanStr(m.name, 30) || 'Friend', upi: cleanStr(m.upi, 60), phone: cleanStr(m.phone, 15).replace(/[^0-9+]/g, ''),
+        gEmail: cleanStr(m.gEmail, 80), gPic: cleanPic(m.gPic),
         updatedAt: cleanInt(m.updatedAt), ...del(m),
       })),
       expenses: (Array.isArray(g.expenses) ? g.expenses : []).slice(0, 5000).filter((e) => e && cleanId(e.id)).map((e) => ({
@@ -356,12 +457,31 @@
         date: /^\d{4}-\d{2}-\d{2}$/.test(p.date) ? p.date : todayISO(), note: cleanStr(p.note, 120),
         createdAt: cleanInt(p.createdAt), updatedAt: cleanInt(p.updatedAt), ...del(p),
       })),
+      admins: (Array.isArray(g.admins) ? g.admins : []).slice(0, 50).map((e) => cleanStr(e, 80).toLowerCase()).filter((e) => /^[^\s@]+@[^\s@]+$/.test(e)),
+      adminsAt: cleanInt(g.adminsAt),
+      log: (Array.isArray(g.log) ? g.log : []).slice(-3000).filter((l) => l && cleanId(l.id) && LOG_ACTS.includes(l.act)).map((l) => ({
+        id: l.id, at: cleanInt(l.at), m: cleanId(l.m), n: cleanStr(l.n, 40), e: cleanStr(l.e, 80), act: l.act, ref: cleanId(l.ref), d: cleanDetail(l.d),
+      })),
     };
+  }
+  function cleanPic(u) {
+    return typeof u === 'string' && /^https:\/\/[a-z0-9.-]+\.googleusercontent\.com\/[^\s"'<>]+$/i.test(u) ? u.slice(0, 400) : '';
+  }
+  function cleanDetail(d) {
+    const r = {};
+    if (d && typeof d === 'object') {
+      for (const k of ['t', 'a', 'x', 'f', 'to', 'n']) {
+        const v = d[k];
+        if (typeof v === 'string') r[k] = v.slice(0, 240);
+        else if (typeof v === 'number' && Number.isFinite(v)) r[k] = Math.round(v);
+      }
+    }
+    return r;
   }
   /** Drop the bodies of deleted items so links stay short; keep tombstones so deletes sync. */
   function slimGroup(g) {
     const slim = (arr) => arr.map((x) => (x.deleted ? { id: x.id, deleted: true, updatedAt: x.updatedAt } : x));
-    return { id: g.id, name: g.name, emoji: g.emoji, createdAt: g.createdAt, metaAt: g.metaAt, members: slim(g.members), expenses: slim(g.expenses), payments: slim(g.payments) };
+    return { id: g.id, name: g.name, emoji: g.emoji, createdAt: g.createdAt, metaAt: g.metaAt, admins: g.admins || [], adminsAt: g.adminsAt || 0, members: slim(g.members), expenses: slim(g.expenses), payments: slim(g.payments), log: (g.log || []).slice(-LOG_SHARE_LIMIT) };
   }
   function countIncoming(local, inc) {
     if (!local) return live(inc.expenses).length + live(inc.payments).length;
@@ -374,11 +494,13 @@
       }
     }
     if ((inc.metaAt || 0) > (local.metaAt || 0)) n++;
+    if ((inc.adminsAt || 0) > (local.adminsAt || 0)) n++;
     return n;
   }
   function mergeGroup(local, inc) {
     if (!local) return inc;
     if ((inc.metaAt || 0) > (local.metaAt || 0)) { local.name = inc.name; local.emoji = inc.emoji; local.metaAt = inc.metaAt; }
+    if ((inc.adminsAt || 0) > (local.adminsAt || 0)) { local.admins = inc.admins || []; local.adminsAt = inc.adminsAt; }
     for (const key of ['members', 'expenses', 'payments']) {
       const idx = new Map(local[key].map((x, i) => [x.id, i]));
       for (const it of inc[key]) {
@@ -392,8 +514,17 @@
         }
       }
     }
+    if (!Array.isArray(local.log)) local.log = [];
+    const seen = new Set(local.log.map((l) => l.id));
+    (inc.log || []).forEach((l) => { if (!seen.has(l.id)) { local.log.push(l); seen.add(l.id); } });
+    local.log.sort((a, b) => a.at - b.at);
     return local;
   }
+  const newLogCount = (local, inc) => {
+    if (!local) return (inc.log || []).length;
+    const seen = new Set((local.log || []).map((l) => l.id));
+    return (inc.log || []).filter((l) => !seen.has(l.id)).length;
+  };
 
   function b64urlEncode(bytes) {
     let bin = '';
@@ -497,7 +628,12 @@
     qr: (s) => svg('<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2h-2zM18 18h2v2h-2zM14 18h2M18 14h2"/>', s),
     check: (s) => svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', s),
     download: (s) => svg('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', s),
+    clock: (s) => svg('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>', s),
+    user: (s) => svg('<circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1-3.8 3.9-6 7.5-6s6.5 2.2 7.5 6"/>', s),
   };
+  function avatarHTML(name, pic, size = '') {
+    return `<span class="avatar ${size}" aria-hidden="true"><span>${esc(initials(name || '?'))}</span>${pic ? `<img src="${esc(pic)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()">` : ''}</span>`;
+  }
   const brandMark = (cls = 'brand-mark') => `<svg class="${cls}" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="120" fill="#1C2147"/><g transform="rotate(-32 256 256)"><path d="M126 242a130 130 0 0 1 260 0z" fill="#F2A900"/><path d="M126 270a130 130 0 0 0 260 0z" fill="#FBFCFE"/></g></svg>`;
 
   // -------------------------------------------------------------------- toast
@@ -615,7 +751,7 @@
   }
 
   // ------------------------------------------------------------------- render
-  const ui = { tab: 'expenses', search: '', cat: 'all' };
+  const ui = { tab: 'expenses', search: '', cat: 'all', logKind: 'all', logWho: 'all' };
   const app = $('#app');
 
   function applyTheme() {
@@ -628,6 +764,12 @@
     applyTheme();
     if (state.current && !state.groups[state.current]) state.current = null;
     if (!state.current && state.order.length) state.current = state.order.find((id) => state.groups[id]) || null;
+    if (needsSignIn()) {
+      app.innerHTML = renderGate();
+      document.title = `Sign in · ${APP_NAME}`;
+      renderGoogleButtons(app);
+      return;
+    }
     const g = G();
     if (!g) {
       app.innerHTML = renderWelcome();
@@ -635,12 +777,15 @@
         newGroup(name, emoji, names);
         const g2 = G();
         state.me[g2.id] = g2.members[0].id;
+        logEvent(g2, 'trip.create', '', { t: name, n: names.length });
+        if (state.account) linkGoogle(g2, g2.members[0].id);
         save();
         ui.tab = 'expenses';
         render();
         toast(`${g2.name} is ready. Add your first expense.`);
       });
       document.title = `${APP_NAME} · trip expenses, sorted`;
+      renderGoogleButtons(app);
       return;
     }
     document.title = `${g.name} · ${APP_NAME}`;
@@ -648,6 +793,7 @@
       ['expenses', 'Expenses', I.receipt],
       ['balances', 'Settle up', I.swap],
       ['stats', 'Stats', I.chart],
+      ['activity', 'Activity', I.clock],
       ['group', 'Group', I.people],
     ];
     const ms = members(g);
@@ -665,6 +811,9 @@
           }).join('')}
           <button type="button" class="rail-item" data-act="new-trip">${I.plus(20)}<span class="ri-text">New trip</span></button>
         </div>
+        <div class="rail-section rail-account">
+          <button type="button" class="rail-item" data-act="account">${state.account ? avatarHTML(state.account.name, state.account.picture, 'sm') : I.user(20)}<span class="ri-text">${state.account ? esc(state.account.name) : GOOGLE_ON ? 'Sign in with Google' : 'Account'}</span></button>
+        </div>
       </aside>
       <div class="main">
         <header class="topbar">
@@ -674,6 +823,7 @@
             ${I.down(18)}
           </button>
           <button type="button" class="icon-btn" data-act="share-trip" aria-label="Share trip with friends" title="Share trip">${I.share()}</button>
+          <button type="button" class="icon-btn acct-btn" data-act="account" aria-label="${state.account ? `Account, signed in as ${esc(state.account.name)}` : 'Sign in'}" title="${state.account ? esc(state.account.email) : 'Sign in with Google'}">${state.account ? avatarHTML(state.account.name, state.account.picture, 'sm') : I.user()}</button>
         </header>
         <main class="view" id="view">${renderTab(g)}</main>
       </div>
@@ -683,12 +833,14 @@
       <button type="button" class="fab" data-act="add-expense">${I.plus(20)}Add expense</button>`;
     bindView(g);
     refreshLink(g);
+    renderGoogleButtons(app);
   }
 
   function renderTab(g) {
     if (ui.tab === 'balances') return renderBalances(g);
     if (ui.tab === 'stats') return renderStats(g);
     if (ui.tab === 'group') return renderGroupTab(g);
+    if (ui.tab === 'activity') return renderActivity(g);
     return renderExpenses(g);
   }
 
@@ -697,7 +849,8 @@
       <div class="welcome">
         <div class="brand">${brandMark()}<span class="brand-name">${APP_NAME}</span></div>
         <h1>Trip ka hisaab, sorted.</h1>
-        <p class="lede">Note who paid for what, split it any way you like, and settle up over UPI. No sign-up, and it works offline.</p>
+        <p class="lede">Note who paid for what, split it any way you like, and settle up over UPI. Works offline.</p>
+        ${GOOGLE_ON || state.account ? `<div class="welcome-acct"><p class="hint">${state.account ? 'Signed in' : 'Sign in so your group sees who added what. Optional.'}</p><div data-account-slot>${accountSlotHTML()}</div></div>` : ''}
         <div class="card">${tripFormHTML({ withMembers: true })}</div>
         <div class="alt">
           <p>Got a trip link from a friend? Just open it and the trip appears here.</p>
@@ -809,7 +962,11 @@
       <p class="s-total">${fmt(total)}</p>
       <p class="s-meta">${exps.length} expense${exps.length === 1 ? '' : 's'}, ${ms.length} ${ms.length === 1 ? 'person' : 'people'}${ms.length ? `, about ${fmt(Math.round(total / ms.length))} each` : ''}</p>
       ${you}
-    </section>`;
+    </section>` + (GOOGLE_ON && !state.account && !state.settings.hideNudge ? `<div class="nudge">
+      <p class="nudge-text"><b>Sign in with Google</b><span>So everyone can see who added, edited or deleted what.</span></p>
+      <button type="button" class="icon-btn" data-act="dismiss-nudge" aria-label="Hide this">${I.close(18)}</button>
+      <div class="gslot" data-gbtn="signin_with"><span class="hint">Loading Google sign-in…</span></div>
+    </div>` : '');
 
     if (ms.length < 2) {
       return summary + `<div class="empty"><div class="e-art">👥</div><h3>Add your friends first</h3><p>Splitting needs at least two people. Add everyone who’s on this trip.</p><button type="button" class="btn primary" data-act="add-member">Add a person</button></div>`;
@@ -997,14 +1154,15 @@
         <div class="section-head"><h2>People</h2><button type="button" class="btn small" data-act="add-member">${I.plus(18)}Add person</button></div>
         <div class="panel">
           ${ms.map((m) => `<button type="button" class="row" data-act="edit-member" data-id="${m.id}">
-            <span class="avatar" aria-hidden="true">${esc(initials(m.name))}</span>
-            <span class="r-main"><span class="r-title">${esc(m.name)}${m.id === me ? '<span class="tag">You</span>' : ''}</span><span class="r-sub">${m.upi ? `UPI ${esc(m.upi)}` : 'No UPI ID yet'}${m.phone ? `, ${esc(m.phone)}` : ''}</span></span>
+            ${avatarHTML(m.name, m.gPic)}
+            <span class="r-main"><span class="r-title">${esc(m.name)}${m.id === me ? '<span class="tag">You</span>' : ''}</span><span class="r-sub">${m.upi ? `UPI ${esc(m.upi)}` : 'No UPI ID yet'}${m.phone ? `, ${esc(m.phone)}` : ''}</span>${m.gEmail ? `<span class="r-sub">Google: ${esc(m.gEmail)}</span>` : ''}</span>
             <span class="r-end hint">Edit</span>
           </button>`).join('') || '<p class="hint" style="padding:14px 0">No one here yet.</p>'}
         </div>
         ${ms.length ? `<label class="field" style="margin-top:14px"><span>This phone belongs to</span>
           <select data-act-change="set-me"><option value="">Choose your name</option>${ms.map((m) => `<option value="${m.id}" ${m.id === me ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>` : ''}
       </section>
+      ${GOOGLE_ON ? renderAdmins(g) : ''}
       <section class="section">
         <div class="section-head"><h2>Share with friends</h2></div>
         <div class="panel pad">
@@ -1027,7 +1185,7 @@
       <section class="section">
         <div class="section-head"><h2>Trip</h2></div>
         <div class="btn-row">
-          <button type="button" class="btn" data-act="edit-trip">Rename trip</button>
+          ${isAdmin(g) ? '<button type="button" class="btn" data-act="edit-trip">Rename trip</button>' : ''}
           <button type="button" class="btn" data-act="new-trip">${I.plus(18)}New trip</button>
           <button type="button" class="btn danger" data-act="delete-trip">Delete trip</button>
         </div>
@@ -1052,6 +1210,8 @@
         $('#ledger').innerHTML = renderLedger(g);
       });
     }
+    const who = $('[data-act-change="log-who"]');
+    if (who) who.addEventListener('change', () => { ui.logWho = who.value; render(); });
     const sel = $('[data-act-change="set-me"]');
     if (sel) {
       sel.addEventListener('change', () => {
@@ -1301,8 +1461,13 @@
           };
           if (existing) {
             const i = g.expenses.findIndex((x) => x.id === existing.id);
+            const change = diffExpense(g, existing, rec);
             g.expenses[i] = rec;
-          } else g.expenses.push(rec);
+            if (change) logEvent(g, 'exp.edit', rec.id, { t: desc, x: change });
+          } else {
+            g.expenses.push(rec);
+            logEvent(g, 'exp.add', rec.id, { t: desc, a: amt });
+          }
           save();
           closeSheet();
           if (ui.tab !== 'expenses' && !existing) ui.tab = 'expenses';
@@ -1325,21 +1490,39 @@
       <div class="detail-list"><h3>Paid by</h3>${Object.entries(e.paid).map(([mid, v]) => `<div class="kv"><span>${esc(nameOf(g, mid))}</span><span>${fmt(v)}</span></div>`).join('')}</div>
       <div class="detail-list"><h3>Each person’s share</h3>${Object.entries(e.owed).sort((a, b) => b[1] - a[1]).map(([mid, v]) => `<div class="kv"><span>${esc(nameOf(g, mid))}${e.split.type === 'shares' ? ` <span class="hint">(${e.split.values[mid]} share${e.split.values[mid] === 1 ? '' : 's'})</span>` : e.split.type === 'percent' ? ` <span class="hint">(${e.split.values[mid]}%)</span>` : ''}</span><span>${fmt(v)}</span></div>`).join('')}</div>
       ${e.notes ? `<div class="note-box">${esc(e.notes)}</div>` : ''}
-      <div class="btn-row"><button type="button" class="btn primary" data-act="edit-expense" data-id="${e.id}" style="flex:1">Edit</button><button type="button" class="btn danger" data-act="delete-expense" data-id="${e.id}" style="flex:1">Delete</button></div>`;
+      ${historyHTML(g, e.id)}
+      ${canChange(g, e.id) ? `<div class="btn-row"><button type="button" class="btn primary" data-act="edit-expense" data-id="${e.id}" style="flex:1">Edit</button><button type="button" class="btn danger" data-act="delete-expense" data-id="${e.id}" style="flex:1">Delete</button></div>` : `<p class="hint">${NO_PERM}</p>`}`;
     openSheet({ title: e.desc || c.label, body });
+  }
+
+  function historyHTML(g, ref) {
+    const hist = (g.log || []).filter((l) => l.ref === ref).sort((a, b) => a.at - b.at);
+    if (!hist.length) return '';
+    const verb = (l) => ({ 'exp.add': 'added it', 'exp.del': 'deleted it', 'exp.undo': 'restored it', 'pay.add': 'recorded it', 'pay.del': 'deleted it', 'pay.undo': 'restored it' }[l.act] || (l.act === 'exp.edit' ? `changed ${(l.d && l.d.x) || 'it'}` : logText(g, l)));
+    return `<div class="detail-list"><h3>History</h3>${hist.map((l) => `<div class="hist-row">${avatarHTML(logName(g, l), logPic(g, l), 'sm')}<span><b>${esc(logName(g, l))}</b> ${esc(verb(l))}<br><span class="hint">${esc(whenOf(l.at))}${l.e ? `, ${esc(l.e)}` : ''}</span></span></div>`).join('')}</div>`;
   }
 
   function softDelete(g, key, id, label) {
     const item = g[key].find((x) => x.id === id);
     if (!item) return;
+    const isExp = key === 'expenses';
+    const detail = isExp ? { t: item.desc, a: item.amount } : { f: nameOf(g, item.from), to: nameOf(g, item.to), a: item.amount };
     item.deleted = true;
     item.updatedAt = now();
+    logEvent(g, isExp ? 'exp.del' : 'pay.del', item.id, detail);
     save();
     closeSheet();
     render();
     toast(`${label} deleted`, {
       label: 'Undo',
-      fn: () => { delete item.deleted; item.updatedAt = now(); save(); render(); toast('Restored'); },
+      fn: () => {
+        delete item.deleted;
+        item.updatedAt = now();
+        logEvent(g, isExp ? 'exp.undo' : 'pay.undo', item.id, detail);
+        save();
+        render();
+        toast('Restored');
+      },
     });
   }
 
@@ -1376,7 +1559,9 @@
           if (!(amt > 0)) { err.textContent = 'Enter the amount paid.'; el.amount.focus(); return; }
           if (amt > MAX_PAISE) { err.textContent = 'That’s more than ₹1 crore. Check the amount.'; return; }
           const t = now();
-          g.payments.push({ id: uid(), from: el.from.value, to: el.to.value, amount: amt, date: el.date.value || todayISO(), note: el.note.value.trim().slice(0, 120), createdAt: t, updatedAt: t });
+          const pid = uid();
+          g.payments.push({ id: pid, from: el.from.value, to: el.to.value, amount: amt, date: el.date.value || todayISO(), note: el.note.value.trim().slice(0, 120), createdAt: t, updatedAt: t });
+          logEvent(g, 'pay.add', pid, { f: nameOf(g, el.from.value), to: nameOf(g, el.to.value), a: amt });
           save();
           closeAllSheets();
           render();
@@ -1395,7 +1580,8 @@
       body: `<p class="detail-amt">${fmt(p.amount)}</p>
         <p class="detail-meta">${esc(nameOf(g, p.from))} paid ${esc(nameOf(g, p.to))}, ${esc(dateLabel(p.date))}</p>
         ${p.note ? `<div class="note-box">${esc(p.note)}</div>` : ''}
-        <button type="button" class="btn danger block" data-act="delete-payment" data-id="${p.id}">Delete payment</button>`,
+        ${historyHTML(g, p.id)}
+        ${canChange(g, p.id) ? `<button type="button" class="btn danger block" data-act="delete-payment" data-id="${p.id}">Delete payment</button>` : `<p class="hint">${NO_PERM}</p>`}`,
     });
   }
 
@@ -1467,7 +1653,7 @@
         <div class="stack">
           <button type="submit" class="btn primary block">${m ? 'Save' : 'Add person'}</button>
           ${m && meOf(g) !== m.id ? `<button type="button" class="btn block" data-act="set-me" data-id="${m.id}">This is me</button>` : ''}
-          ${m ? (canDelete ? `<button type="button" class="btn danger block" data-act="delete-member" data-id="${m.id}">Remove ${esc(m.name)}</button>` : '<p class="hint">People who are part of an expense or payment can’t be removed. Delete or edit those entries first.</p>') : ''}
+          ${m && !isAdmin(g) ? '' : m ? (canDelete ? `<button type="button" class="btn danger block" data-act="delete-member" data-id="${m.id}">Remove ${esc(m.name)}</button>` : '<p class="hint">People who are part of an expense or payment can’t be removed. Delete or edit those entries first.</p>') : ''}
         </div>
       </form>`,
       onMount(wrap) {
@@ -1484,8 +1670,18 @@
           if (upi && !UPI_RE.test(upi)) { err.textContent = 'That UPI ID doesn’t look right. It should look like name@bank.'; el.upi.focus(); return; }
           if (phone && phone.replace(/\D/g, '').length < 10) { err.textContent = 'Enter a full phone number, or leave it empty.'; el.phone.focus(); return; }
           const t = now();
-          if (m) Object.assign(m, { name, upi, phone, updatedAt: t });
-          else g.members.push({ id: uid(), name, upi, phone, updatedAt: t });
+          if (m) {
+            const changes = [];
+            if (m.name !== name) changes.push(`renamed ${m.name} to ${name}`);
+            if ((m.upi || '') !== upi) changes.push(upi ? `${m.upi ? 'changed' : 'added'} ${name}’s UPI ID to ${upi}` : `removed ${name}’s UPI ID`);
+            if ((m.phone || '') !== phone) changes.push(phone ? `updated ${name}’s WhatsApp number` : `removed ${name}’s WhatsApp number`);
+            Object.assign(m, { name, upi, phone, updatedAt: t });
+            if (changes.length) logEvent(g, 'mem.edit', m.id, { t: name, x: changes.join(', ') });
+          } else {
+            const nid = uid();
+            g.members.push({ id: nid, name, upi, phone, updatedAt: t });
+            logEvent(g, 'mem.add', nid, { t: name });
+          }
           save();
           closeSheet();
           render();
@@ -1522,6 +1718,8 @@
         bindTripForm($('form', wrap), true, ({ name, emoji, names }) => {
           const g = newGroup(name, emoji, names);
           state.me[g.id] = g.members[0].id;
+          logEvent(g, 'trip.create', '', { t: name, n: names.length });
+          if (state.account) linkGoogle(g, g.members[0].id);
           save();
           closeAllSheets();
           ui.tab = 'expenses';
@@ -1541,6 +1739,7 @@
       body: tripFormHTML({ name: g.name, emoji: g.emoji, submit: 'Save' }),
       onMount(wrap) {
         bindTripForm($('form', wrap), false, ({ name, emoji }) => {
+          if (g.name !== name || g.emoji !== emoji) logEvent(g, 'trip.rename', '', { t: `${emoji} ${name}` });
           g.name = name;
           g.emoji = emoji;
           g.metaAt = now();
@@ -1590,10 +1789,12 @@
     const ms = live(inc.members);
     const exps = live(inc.expenses);
     if (local && !changes) {
+      const extra = newLogCount(local, inc);
+      if (extra) mergeGroup(local, inc);
       state.current = inc.id;
       save();
       render();
-      toast(`${local.name} is already up to date`);
+      toast(extra ? 'Activity log updated' : `${local.name} is already up to date`);
       return;
     }
     const total = exps.reduce((a, e) => a + e.amount, 0);
@@ -1601,6 +1802,7 @@
       title: local ? `Update ${local.name}` : 'Join this trip',
       body: `<div class="callout"><b>${esc(inc.emoji)} ${esc(inc.name)}</b><br>${ms.length} people, ${exps.length} expenses, ${fmt(total)} spent</div>
         <p style="margin-bottom:14px">${local ? `${changes} new or changed ${changes === 1 ? 'entry' : 'entries'} will merge into your copy. Nothing you added gets removed, except entries someone deleted.` : 'This adds the trip to your phone. You can add expenses and share it back.'}</p>
+        ${!local && GOOGLE_ON ? `<div class="field"><span>Sign in (optional)</span><div data-account-slot>${accountSlotHTML()}</div></div>` : ''}
         ${!local && ms.length ? `<div class="field"><span>Which one is you?</span><div class="chips wrap" data-pickme role="radiogroup" aria-label="Which one is you">${ms.map((m) => `<button type="button" class="chip" role="radio" data-me="${m.id}" aria-checked="false">${esc(m.name)}</button>`).join('')}</div></div>` : ''}
         <div class="stack"><button type="button" class="btn primary block" data-confirm>${local ? 'Merge updates' : 'Add trip'}</button><button type="button" class="btn block" data-close>Not now</button></div>`,
       onMount(wrap) {
@@ -1610,10 +1812,21 @@
           if (b) { pick = b.dataset.me; $$('[data-me]', wrap).forEach((x) => x.setAttribute('aria-checked', String(x === b))); }
         });
         $('[data-confirm]', wrap).addEventListener('click', () => {
+          const isNew = !state.groups[inc.id];
           state.groups[inc.id] = mergeGroup(state.groups[inc.id], inc);
+          const g = state.groups[inc.id];
           state.order = [inc.id, ...state.order.filter((x) => x !== inc.id)];
           state.current = inc.id;
+          const a = state.account;
+          if (!pick && isNew && a) {
+            const match = members(g).find((m) => m.gEmail && m.gEmail.toLowerCase() === a.email.toLowerCase());
+            if (match) pick = match.id;
+          }
           if (pick) state.me[inc.id] = pick;
+          if (isNew) {
+            if (pick || a) logEvent(g, 'trip.join', '', {});
+            if (a && pick) linkGoogle(g, pick);
+          } else logEvent(g, 'trip.sync', '', { n: changes });
           save();
           closeAllSheets();
           ui.tab = 'expenses';
@@ -1699,6 +1912,227 @@
     });
   }
 
+
+  // ------------------------------------------------------------ Google sign-in
+  const inAppBrowser = () => /\bwv\b|FBAN|FBAV|Instagram|Line\//i.test(navigator.userAgent);
+  const isDark = () => {
+    const t = document.documentElement.getAttribute('data-theme');
+    return t === 'dark' || (t !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+  };
+  let gisPromise = null;
+  function loadGis() {
+    if (!GOOGLE_ON) return Promise.reject(new Error('off'));
+    if (gisPromise) return gisPromise;
+    gisPromise = new Promise((resolve, reject) => {
+      const init = () => {
+        try {
+          window.google.accounts.id.initialize({
+            client_id: GOOGLE_ID, callback: onGoogleCredential, auto_select: false,
+            cancel_on_tap_outside: true, use_fedcm_for_prompt: true, itp_support: true, context: 'signin',
+          });
+          resolve();
+        } catch (e) { gisPromise = null; reject(e); }
+      };
+      if (window.google && window.google.accounts && window.google.accounts.id) return init();
+      const sc = document.createElement('script');
+      sc.src = 'https://accounts.google.com/gsi/client';
+      sc.async = true;
+      sc.onload = init;
+      sc.onerror = () => { gisPromise = null; sc.remove(); reject(new Error('Google sign-in couldn’t load. Check your internet and try again.')); };
+      document.head.appendChild(sc);
+    });
+    return gisPromise;
+  }
+  function renderGoogleButtons(root = document) {
+    if (!GOOGLE_ON) return;
+    const slots = $$('[data-gbtn]:not([data-ready])', root);
+    if (!slots.length) return;
+    if (inAppBrowser()) {
+      slots.forEach((el) => { el.dataset.ready = '1'; el.innerHTML = '<p class="hint">Google sign-in doesn’t work inside this app’s built-in browser. Tap ⋮ and choose “Open in Chrome” (or Safari), then sign in.</p>'; });
+      return;
+    }
+    loadGis().then(() => {
+      slots.forEach((el) => {
+        if (!document.contains(el) || el.dataset.ready) return;
+        el.dataset.ready = '1';
+        el.innerHTML = '';
+        const w = Math.round(Math.max(200, Math.min(400, el.clientWidth || 300)));
+        window.google.accounts.id.renderButton(el, { type: 'standard', theme: isDark() ? 'filled_black' : 'outline', size: 'large', text: el.dataset.gbtn || 'continue_with', shape: 'pill', logo_alignment: 'left', width: w });
+      });
+    }).catch((e) => {
+      slots.forEach((el) => { if (e.message !== 'off') el.innerHTML = `<p class="hint">${esc(e.message)}</p><button type="button" class="btn small" data-act="retry-google">Try again</button>`; });
+    });
+  }
+  function decodeJwt(t) {
+    const part = String(t || '').split('.')[1];
+    return JSON.parse(new TextDecoder().decode(b64urlDecode(part)));
+  }
+  function onGoogleCredential(resp) {
+    try {
+      const c = decodeJwt(resp && resp.credential);
+      if (c.aud !== GOOGLE_ID || !c.email || (c.exp && c.exp * 1000 < Date.now() - 300000)) throw new Error('bad token');
+      state.account = {
+        sub: String(c.sub || ''), email: String(c.email).slice(0, 80).toLowerCase(), name: cleanStr(c.name || c.given_name || c.email, 40),
+        given: cleanStr(c.given_name || '', 30), picture: cleanPic(c.picture), at: now(),
+      };
+      afterSignIn();
+    } catch (e) {
+      toast('Google sign-in didn’t work. Try again.');
+    }
+  }
+  function linkGoogle(g, memberId) {
+    const a = state.account;
+    const m = member(g, memberId);
+    if (!a || !m) return false;
+    if (m.gEmail && m.gEmail.toLowerCase() !== a.email) { toast(`${m.name} is already linked to another Google account.`); return false; }
+    if (m.gEmail === a.email && m.gPic === a.picture) return true;
+    const first = !m.gEmail;
+    m.gEmail = a.email;
+    m.gPic = a.picture;
+    m.updatedAt = now();
+    if (first) logEvent(g, 'google', m.id, { t: a.email });
+    return true;
+  }
+  function afterSignIn() {
+    const a = state.account;
+    Object.values(state.groups).forEach((g) => {
+      if (!meOf(g)) {
+        const match = members(g).find((m) => m.gEmail && m.gEmail.toLowerCase() === a.email);
+        if (match) state.me[g.id] = match.id;
+      }
+    });
+    const g = G();
+    if (g && meOf(g)) linkGoogle(g, meOf(g));
+    save();
+    closeAllSheets();
+    render();
+    const meInput = $('.welcome input[name=me]');
+    if (meInput && !meInput.value) meInput.value = a.given || a.name;
+    toast(`Signed in as ${a.name}${isSuper() ? ' (admin)' : ''}`);
+    if (pendingJoin) { const code = pendingJoin; pendingJoin = null; setTimeout(() => openImport(code), 120); }
+  }
+  function signOut() {
+    try { if (window.google && window.google.accounts) window.google.accounts.id.disableAutoSelect(); } catch (e) { /* ignore */ }
+    state.account = null;
+    save();
+    closeAllSheets();
+    render();
+    toast('Signed out');
+  }
+  function accountSlotHTML() {
+    const a = state.account;
+    if (a) return `<div class="acct-line">${avatarHTML(a.name, a.picture)}<span class="acct-text"><b>${esc(a.name)}</b><span>${esc(a.email)}</span></span><button type="button" class="btn small ghost" data-act="sign-out">Sign out</button></div>`;
+    if (!GOOGLE_ON) return '';
+    return '<div class="gslot" data-gbtn="continue_with"><span class="hint">Loading Google sign-in…</span></div>';
+  }
+  let pendingJoin = null;
+  function renderGate() {
+    return `<div class="welcome gate">
+      <div class="brand">${brandMark()}<span class="brand-name">${APP_NAME}</span></div>
+      <h1>${pendingJoin ? 'You’re invited to a trip.' : 'Trip ka hisaab, sorted.'}</h1>
+      <p class="lede">${pendingJoin ? 'Sign in with Google to open it. Your group will see your name next to anything you add or change.' : 'Sign in with Google to start. Everyone’s name shows next to what they add, edit or delete, so the hisaab stays honest.'}</p>
+      <div class="card gate-card"><div class="gslot" data-gbtn="continue_with"><span class="hint">Loading Google sign-in…</span></div>
+      <p class="hint">Only your name, email and profile photo are used. Nothing is posted to your Google account.</p></div>
+    </div>`;
+  }
+  function openAccount() {
+    const a = state.account;
+    if (!a) {
+      openSheet({ title: 'Sign in', body: GOOGLE_ON ? `<p style="margin-bottom:14px">Sign in so your group can see who added, edited or deleted each expense.</p>${accountSlotHTML()}` : '<p>Google sign-in isn’t set up yet. The app owner needs to add a Google Client ID in <code>config.js</code>.</p>' });
+      renderGoogleButtons();
+      return;
+    }
+    const linked = Object.values(state.groups).map((g) => {
+      const m = g.members.find((x) => !x.deleted && x.gEmail && x.gEmail.toLowerCase() === a.email);
+      return m ? { t: `${g.emoji} ${g.name}`, as: m.name, admin: isAdmin(g) } : null;
+    }).filter(Boolean);
+    openSheet({
+      title: 'Your account',
+      body: `<div class="acct-big">${avatarHTML(a.name, a.picture, 'lg')}<p class="acct-name">${esc(a.name)}</p><p class="hint">${esc(a.email)}</p>${isSuper() ? '<p style="margin-top:6px"><span class="tag">Main admin</span></p>' : ''}</div>
+        ${linked.length ? `<div class="detail-list"><h3>Your trips</h3>${linked.map((t) => `<div class="kv"><span>${esc(t.t)}</span><span>${esc(t.as)}${t.admin ? ' <span class="tag">Admin</span>' : ''}</span></div>`).join('')}</div>` : ''}
+        <div class="callout">Your name and Google email appear in the activity log next to every change you make.</div>
+        <button type="button" class="btn block" data-act="sign-out">Sign out</button>`,
+    });
+  }
+
+  // ------------------------------------------------------------------ admins
+  function renderAdmins(g) {
+    const admins = adminEmails(g);
+    const me = isAdmin(g);
+    const candidates = members(g).filter((m) => m.gEmail && !admins.includes(m.gEmail.toLowerCase()));
+    const nameFor = (email) => { const m = members(g).find((x) => x.gEmail && x.gEmail.toLowerCase() === email); return m ? m.name : ''; };
+    return `<section class="section">
+      <div class="section-head"><h2>Admins</h2><p>${me ? 'You’re an admin' : 'Admins can edit anything'}</p></div>
+      <div class="panel">
+        ${admins.map((e) => `<div class="row"><span class="avatar" aria-hidden="true">⭐</span><span class="r-main"><span class="r-title">${esc(nameFor(e) || e)}${SUPER_ADMINS.includes(e) ? '<span class="tag">Main admin</span>' : ''}</span><span class="r-sub">${esc(e)}</span></span>
+          ${me && !SUPER_ADMINS.includes(e) && e !== myEmail() ? `<button type="button" class="btn small" data-act="remove-admin" data-email="${esc(e)}">Remove</button>` : ''}</div>`).join('')}
+      </div>
+      ${me ? `${candidates.length ? `<p class="hint" style="margin:12px 0 8px">Make someone an admin (they need to have signed in on this trip):</p><div class="chips wrap">${candidates.map((m) => `<button type="button" class="chip" data-act="make-admin" data-email="${esc(m.gEmail.toLowerCase())}">⭐ ${esc(m.name)}</button>`).join('')}</div>` : ''}
+        <form class="adder" data-admin-form style="margin-top:12px"><input name="email" type="email" inputmode="email" autocapitalize="off" placeholder="Or add by Gmail address" aria-label="Gmail address of new admin"><button type="submit" class="btn">Add admin</button></form>` : '<p class="hint" style="margin-top:8px">Everyone can add expenses and edit their own. Only admins can change or delete other people’s entries, edit others’ UPI IDs, remove people or rename the trip.</p>'}
+    </section>`;
+  }
+  function addAdmin(g, email) {
+    email = String(email || '').trim().toLowerCase();
+    if (!isAdmin(g)) return toast('Only admins can do that.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return toast('Enter a full email address.');
+    if (adminEmails(g).includes(email)) return toast('Already an admin.');
+    setAdmins(g, [...(g.admins || []), email]);
+    const m = members(g).find((x) => x.gEmail && x.gEmail.toLowerCase() === email);
+    logEvent(g, 'admin.add', m ? m.id : '', { t: m ? `${m.name} (${email})` : email });
+    save();
+    render();
+    toast(`${m ? m.name : email} is now an admin`);
+  }
+  function removeAdmin(g, email) {
+    if (!isAdmin(g) || SUPER_ADMINS.includes(email)) return toast('Only admins can do that.');
+    setAdmins(g, (g.admins || []).filter((e) => e !== email));
+    const m = members(g).find((x) => x.gEmail && x.gEmail.toLowerCase() === email);
+    logEvent(g, 'admin.del', m ? m.id : '', { t: m ? `${m.name} (${email})` : email });
+    save();
+    render();
+    toast('Admin removed');
+  }
+
+  // ---------------------------------------------------------------- activity
+  function renderActivity(g) {
+    const log = (g.log || []).slice().sort((a, b) => b.at - a.at);
+    if (!log.length) return `<div class="empty"><div class="e-art">🕑</div><h3>No activity yet</h3><p>When someone joins the trip or adds, edits or deletes anything, it shows here with their name, Google account and time.</p></div>`;
+    const keyOf = (l) => l.m || l.e || l.n;
+    const people = [];
+    const seen = new Set();
+    log.forEach((l) => { const k = keyOf(l); if (k && !seen.has(k)) { seen.add(k); people.push({ k, name: logName(g, l) }); } });
+    const joins = [];
+    const seenJ = new Set();
+    log.slice().reverse().forEach((l) => {
+      if ((l.act === 'trip.create' || l.act === 'trip.join') && !seenJ.has(keyOf(l))) { seenJ.add(keyOf(l)); joins.push(l); }
+    });
+    const kinds = [['all', 'All'], ['joins', 'Joins'], ['expenses', 'Expenses'], ['payments', 'Payments'], ['people', 'People']];
+    const rows = log.filter((l) => (ui.logKind === 'all' || LOG_KINDS[ui.logKind].includes(l.act)) && (ui.logWho === 'all' || keyOf(l) === ui.logWho));
+    let list = '';
+    let day = null;
+    rows.forEach((l) => {
+      const d = isoDate(new Date(l.at));
+      if (d !== day) { day = d; list += `<h3 class="ledger-date">${esc(dateLabel(d))}</h3>`; }
+      const target = l.ref && l.act.startsWith('exp.') && g.expenses.find((e) => e.id === l.ref && !e.deleted);
+      const open = target ? `button type="button" class="log-row" data-act="open-expense" data-id="${target.id}"` : 'div class="log-row"';
+      list += `<${open}>${avatarHTML(logName(g, l), logPic(g, l))}<span class="log-main"><span class="log-text"><b>${esc(logName(g, l))}</b> ${esc(logText(g, l))}</span><span class="log-sub">${esc(timeOf(l.at))}${l.e ? `, ${esc(l.e)}` : ', not signed in'}</span></span><span class="log-icon" aria-hidden="true">${LOG_ICON[l.act] || '•'}</span></${target ? 'button' : 'div'}>`;
+    });
+    return `
+      <section class="section">
+        <div class="section-head"><h2>Who joined</h2><p>${joins.length} ${joins.length === 1 ? 'person' : 'people'}</p></div>
+        <div class="panel">${joins.map((l) => `<div class="row">${avatarHTML(logName(g, l), logPic(g, l))}<span class="r-main"><span class="r-title">${esc(logName(g, l))}${l.act === 'trip.create' ? '<span class="tag">Created</span>' : ''}</span><span class="r-sub">${esc(whenOf(l.at))}${l.e ? `, ${esc(l.e)}` : ''}</span></span></div>`).join('') || '<p class="hint" style="padding:14px 0">Nobody has joined through a link yet.</p>'}</div>
+      </section>
+      <section class="section">
+        <div class="section-head"><h2>Activity</h2><p>${log.length} change${log.length === 1 ? '' : 's'}</p></div>
+        <div class="toolbar">
+          <div class="chips scroll" role="group" aria-label="Filter activity">${kinds.map(([id, label]) => `<button type="button" class="chip" data-act="log-kind" data-id="${id}" aria-pressed="${ui.logKind === id}">${label}</button>`).join('')}</div>
+          ${people.length > 1 ? `<select data-act-change="log-who" aria-label="Filter by person"><option value="all">Everyone</option>${people.map((p) => `<option value="${esc(p.k)}" ${ui.logWho === p.k ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : ''}
+        </div>
+        <div class="panel">${list || '<p class="hint" style="padding:14px 0">Nothing matches this filter.</p>'}</div>
+        <p class="hint" style="margin-top:10px">Logs travel with the trip link, so you see your friends’ changes after they share their link and you open it.</p>
+      </section>`;
+  }
+
   // ------------------------------------------------------------------ actions
   const ACTIONS = {
     tab: (d) => { ui.tab = d.tab; render(); window.scrollTo({ top: 0 }); },
@@ -1712,7 +2146,14 @@
       render();
     },
     'new-trip': () => openNewTrip({ replace: sheetStack.length > 0 }),
-    'edit-trip': () => openEditTrip(),
+    'edit-trip': () => (isAdmin(G()) ? openEditTrip() : toast('Only admins can rename the trip.')),
+    account: () => openAccount(),
+    'sign-out': () => signOut(),
+    'retry-google': () => { $$('[data-gbtn]').forEach((el) => { delete el.dataset.ready; el.innerHTML = '<span class="hint">Loading Google sign-in…</span>'; }); renderGoogleButtons(); },
+    'dismiss-nudge': () => { state.settings.hideNudge = true; save(); render(); },
+    'log-kind': (d) => { ui.logKind = d.id; render(); },
+    'make-admin': (d) => addAdmin(G(), d.email),
+    'remove-admin': (d) => removeAdmin(G(), d.email),
     'delete-trip': () => confirmDeleteTrip(),
     'delete-trip-yes': () => {
       const g = G();
@@ -1728,29 +2169,33 @@
     },
     'add-expense': () => openExpenseForm(null),
     'open-expense': (d) => openExpenseDetail(d.id),
-    'edit-expense': (d) => openExpenseForm(G().expenses.find((x) => x.id === d.id), { replace: true }),
-    'delete-expense': (d) => softDelete(G(), 'expenses', d.id, 'Expense'),
+    'edit-expense': (d) => (canChange(G(), d.id) ? openExpenseForm(G().expenses.find((x) => x.id === d.id), { replace: true }) : toast(NO_PERM)),
+    'delete-expense': (d) => (canChange(G(), d.id) ? softDelete(G(), 'expenses', d.id, 'Expense') : toast(NO_PERM)),
     'open-payment': (d) => openPaymentDetail(d.id),
-    'delete-payment': (d) => softDelete(G(), 'payments', d.id, 'Payment'),
+    'delete-payment': (d) => (canChange(G(), d.id) ? softDelete(G(), 'payments', d.id, 'Payment') : toast(NO_PERM)),
     settle: (d) => openSettleForm({ from: d.from, to: d.to, amt: d.amt }),
     upi: (d) => openUpi(d.from, d.to, Number(d.amt)),
     remind: (d) => remind(d.from, d.to, Number(d.amt)),
     'set-me': (d) => {
       const g = G();
       state.me[g.id] = d.id;
+      if (state.account) linkGoogle(g, d.id);
+      const already = (g.log || []).some((l) => (l.act === 'trip.join' || l.act === 'trip.create') && (l.m === d.id || (l.e && l.e === myEmail())));
+      if (!already) logEvent(g, 'trip.join', '', {});
       save();
       closeAllSheets();
       render();
       toast(`Got it, you’re ${nameOf(g, d.id)}`);
     },
     'add-member': () => openMemberForm(null),
-    'edit-member': (d) => openMemberForm(d.id, { replace: sheetStack.length > 0 }),
+    'edit-member': (d) => (canEditMember(G(), d.id) ? openMemberForm(d.id, { replace: sheetStack.length > 0 }) : toast('Only admins can edit other people’s details.')),
     'delete-member': (d) => {
       const g = G();
       const m = member(g, d.id);
-      if (!m || memberUsed(g, m.id)) return;
+      if (!m || memberUsed(g, m.id) || !isAdmin(g)) return;
       m.deleted = true;
       m.updatedAt = now();
+      logEvent(g, 'mem.del', m.id, { t: m.name });
       if (state.me[g.id] === m.id) delete state.me[g.id];
       save();
       closeSheet();
@@ -1789,6 +2234,13 @@
     if (!t || t.tagName === 'SELECT') return;
     const fn = ACTIONS[t.dataset.act];
     if (fn) { e.preventDefault(); fn(t.dataset, t, e); }
+  });
+
+  document.addEventListener('submit', (e) => {
+    const f = e.target.closest && e.target.closest('[data-admin-form]');
+    if (!f) return;
+    e.preventDefault();
+    addAdmin(G(), f.elements.email.value);
   });
 
   $('#restore-file').addEventListener('change', (e) => {
@@ -1845,13 +2297,17 @@
     if (!m) return;
     const code = m[1];
     try { history.replaceState(history.state, '', location.pathname + location.search); } catch (e) { /* ignore */ }
+    if (needsSignIn()) { pendingJoin = code; render(); return; }
     openImport(code);
   }
   window.addEventListener('hashchange', handleHash);
 
   render();
   handleHash();
+  if (needsSignIn() && !inAppBrowser()) {
+    setTimeout(() => loadGis().then(() => { try { window.google.accounts.id.prompt(); } catch (e) { /* ignore */ } }).catch(() => {}), 900);
+  }
 
   // Exposed for automated tests only.
-  window.__sip = { evalAmount, distribute, computeOwed, simplify, pairwise, balances, mergeGroup, sanitizeGroup, encodeGroup, decodeGroup, get state() { return state; } };
+  window.__sip = { onGoogleCredential, isAdmin, evalAmount, distribute, computeOwed, simplify, pairwise, balances, mergeGroup, sanitizeGroup, encodeGroup, decodeGroup, get state() { return state; } };
 })();

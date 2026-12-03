@@ -1,5 +1,5 @@
 /* Split It Pal service worker: makes the app open offline. Bump VERSION on every release. */
-const VERSION = 'v1.0.0';
+const VERSION = 'v1.1.0';
 const CACHE = `sip-shell-${VERSION}`;
 const FONT_CACHE = 'sip-fonts';
 const SHELL = [
@@ -7,6 +7,7 @@ const SHELL = [
   './index.html',
   './styles.css',
   './app.js',
+  './config.js',
   './vendor/qrcode.min.js',
   './manifest.webmanifest',
   './icons/icon.svg',

@@ -24,6 +24,15 @@ Made for group trips and events, like the Goa animal march. It works on any phon
 - **Light and dark mode**, following your phone or set by hand.
 - **Installable app (PWA)** with offline support.
 
+## Google sign-in, admins and activity log
+
+- **Sign-in is required** once `googleClientId` is set in `config.js`. Only name, email and profile photo are used.
+- **Admins:** emails in `adminEmails` (omkardbz123@gmail.com) are admins of every trip. Whoever creates a trip is its admin too. Admins can make other people admins from the Group tab.
+- **Permissions:** everyone can add expenses and edit their own. Only admins can edit or delete other people's entries, change someone else's UPI ID, remove people or rename the trip.
+- **Activity tab:** who joined, plus every add, edit, delete, payment, UPI change and admin change, with name, Google email and time. Each expense also shows its own history.
+
+There's no server, so these rules are enforced inside the app on each phone, not by a backend.
+
 ## How sharing works
 
 There is no server. Each phone keeps its own copy of the trip in the browser.
