@@ -25,19 +25,15 @@ jobs:
           sed -i "s/__DB_ID__/$ID/" wrangler.toml
       - name: Count rows in the live D1 database
         run: |
-          npx wrangler d1 execute splititpal --remote --json --command "SELECT (SELECT COUNT(*) FROM trips) AS trips, (SELECT COUNT(*) FROM access) AS people_with_access, (SELECT COUNT(*) FROM items WHERE kind='member') AS members, (SELECT COUNT(*) FROM items WHERE kind='expense') AS expenses, (SELECT COUNT(*) FROM items WHERE kind='payment') AS payments, (SELECT COUNT(*) FROM logs) AS log_entries, (SELECT COUNT(*) FROM sessions WHERE expires_at > strftime('%s','now')*1000) AS active_signins, (SELECT COUNT(*) FROM sqlite_master WHERE type='table') AS tables" \
-          | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const d=JSON.parse(s).find(x=>x.name==="splititpal");process.stdout.write(d?d.uuid:"")})')
-          echo "Database found: ${ID:+yes}"
-          sed -i "s/__DB_ID__/$ID/" wrangler.toml
-      - name: Count rows in the live D1 database
-        run: |
-          npx wrangler d1 execute splititpal --remote --json --command "
-            SELECT 'trips' AS what, COUNT(*) AS n FROM trips
-            UNION ALL SELECT 'people with access', COUNT(*) FROM access
-            UNION ALL SELECT 'members', COUNT(*) FROM items WHERE kind='member'
-            UNION ALL SELECT 'expenses', COUNT(*) FROM items WHERE kind='expense'
-            UNION ALL SELECT 'payments', COUNT(*) FROM items WHERE kind='payment'
-            UNION ALL SELECT 'log entries', COUNT(*) FROM logs
-            UNION ALL SELECT 'active sign-ins', COUNT(*) FROM sessions WHERE expires_at > strftime('%s','now')*1000
-            UNION ALL SELECT 'tables', COUNT(*) FROM sqlite_master WHERE type='table'" \
-          | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);if(!Array.isArray(j)){console.log(s);process.exit(1)}for(const [k,v] of Object.entries(j[0].results[0]))console.log("COUNT",k,"=",v)})'
+          cat > /tmp/count.sql <<'SQL'
+          SELECT (SELECT COUNT(*) FROM trips) AS trips,
+                 (SELECT COUNT(*) FROM access) AS people_with_access,
+                 (SELECT COUNT(*) FROM items WHERE kind = 'member') AS members,
+                 (SELECT COUNT(*) FROM items WHERE kind = 'expense') AS expenses,
+                 (SELECT COUNT(*) FROM items WHERE kind = 'payment') AS payments,
+                 (SELECT COUNT(*) FROM logs) AS log_entries,
+                 (SELECT COUNT(*) FROM sessions WHERE expires_at > CAST(strftime('%s','now') AS INTEGER) * 1000) AS active_signins,
+                 (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table') AS tables;
+          SQL
+          npx wrangler d1 execute splititpal --remote --json --file=/tmp/count.sql --yes > /tmp/out.json
+          node -e 'const j=JSON.parse(require("fs").readFileSync("/tmp/out.json","utf8"));const r=(Array.isArray(j)?j:[j])[0].results[0];for(const [k,v] of Object.entries(r))console.log("COUNT",k,"=",v)'
