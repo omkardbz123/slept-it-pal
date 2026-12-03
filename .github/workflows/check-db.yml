@@ -18,6 +18,11 @@ jobs:
         with:
           node-version: 22
       - run: npm install --no-audit --no-fund
+      - name: Find the database
+        run: |
+          ID=$(npx wrangler d1 list --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const d=JSON.parse(s).find(x=>x.name==="splititpal");process.stdout.write(d?d.uuid:"")})')
+          echo "Database found: ${ID:+yes}"
+          sed -i "s/__DB_ID__/$ID/" wrangler.toml
       - name: Count rows in the live D1 database
         run: |
           npx wrangler d1 execute splititpal --remote --json --command "
@@ -29,4 +34,4 @@ jobs:
             UNION ALL SELECT 'log entries', COUNT(*) FROM logs
             UNION ALL SELECT 'active sign-ins', COUNT(*) FROM sessions WHERE expires_at > strftime('%s','now')*1000
             UNION ALL SELECT 'tables', COUNT(*) FROM sqlite_master WHERE type='table'" \
-          | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const r=JSON.parse(s)[0].results;for(const x of r)console.log("COUNT",x.what,"=",x.n)})'
+          | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);if(!Array.isArray(j)){console.log(s);process.exit(1)}const r=j[0].results;for(const x of r)console.log("COUNT",x.what,"=",x.n)})'
