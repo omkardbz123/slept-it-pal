@@ -31,7 +31,14 @@ Made for group trips and events, like the Goa animal march. It works on any phon
 - **Permissions:** everyone can add expenses and edit their own. Only admins can edit or delete other people's entries, change someone else's UPI ID, remove people or rename the trip.
 - **Activity tab:** who joined, plus every add, edit, delete, payment, UPI change and admin change, with name, Google email and time. Each expense also shows its own history.
 
-There's no server, so these rules are enforced inside the app on each phone, not by a backend.
+Sign-in tokens and admin rules are checked by the API server (Cloudflare Worker), and trips are stored in Cloudflare D1.
+
+## Backend (Cloudflare Worker + D1)
+
+- Code: `api/` (Worker in `api/src/worker.js`, tables in `api/schema.sql`).
+- Live at https://splititpal-api.omkardbz123.workers.dev
+- Deploys automatically on every push that changes `api/`, via `.github/workflows/deploy-api.yml`. It needs repo secrets `CLOUDFLARE_API_TOKEN` (Workers + D1 edit) and `CLOUDFLARE_ACCOUNT_ID`.
+- Changes sync live between phones (checked every ~12 seconds). Each phone also keeps an offline copy.
 
 ## How sharing works
 
