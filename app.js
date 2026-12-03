@@ -282,7 +282,7 @@
       case 'exp.edit': return `edited ${d.t}${d.x ? `: ${d.x}` : ''}`;
       case 'exp.del': return `deleted ${d.t}, ${fmt(d.a)}`;
       case 'exp.undo': return `restored ${d.t}`;
-      case 'pay.add': return `recorded ${d.f} paid ${d.to} ${fmt(d.a)}`;
+      case 'pay.add': return `recorded ${d.f} paid ${d.to} ${fmt(d.a)}${d.x ? `, UPI ref ${d.x}` : ''}`;
       case 'pay.del': return `deleted the payment ${d.f} → ${d.to}, ${fmt(d.a)}`;
       case 'pay.undo': return `restored the payment ${d.f} → ${d.to}`;
       case 'mem.add': return `added ${d.t} to the trip`;
@@ -459,7 +459,7 @@
       })),
       payments: (Array.isArray(g.payments) ? g.payments : []).slice(0, 5000).filter((p) => p && cleanId(p.id)).map((p) => ({
         id: p.id, from: cleanId(p.from), to: cleanId(p.to), amount: Math.max(0, cleanInt(p.amount)),
-        date: /^\d{4}-\d{2}-\d{2}$/.test(p.date) ? p.date : todayISO(), note: cleanStr(p.note, 120),
+        date: /^\d{4}-\d{2}-\d{2}$/.test(p.date) ? p.date : todayISO(), note: cleanStr(p.note, 120), ...(/^[A-Z0-9]{6,35}$/.test(p.ref || '') ? { ref: p.ref } : {}),
         createdAt: cleanInt(p.createdAt), updatedAt: cleanInt(p.updatedAt), ...del(p), ...(p.addedBy ? { addedBy: cleanStr(p.addedBy, 80) } : {}),
       })),
       admins: (Array.isArray(g.admins) ? g.admins : []).slice(0, 50).map((e) => cleanStr(e, 80).toLowerCase()).filter((e) => /^[^\s@]+@[^\s@]+$/.test(e)),
@@ -1004,7 +1004,7 @@
     }
     if (ui.cat === 'all') {
       for (const p of live(g.payments)) {
-        if (q && ![nameOf(g, p.from), nameOf(g, p.to), p.note, 'payment settle'].join(' ').toLowerCase().includes(q)) continue;
+        if (q && ![nameOf(g, p.from), nameOf(g, p.to), p.note, p.ref, 'payment settle upi'].join(' ').toLowerCase().includes(q)) continue;
         items.push({ kind: 'p', date: p.date, at: p.createdAt || 0, x: p });
       }
     }
@@ -1031,7 +1031,7 @@
         const p = it.x;
         html += `<button type="button" class="entry payment" data-act="open-payment" data-id="${p.id}">
           <span class="entry-cat" aria-hidden="true">💸</span>
-          <span class="entry-main"><span class="entry-title">${esc(youOr(g, p.from))} paid ${esc(youOr(g, p.to, 'you'))}</span><span class="entry-sub">${esc(p.note || 'Settle-up payment')}</span></span>
+          <span class="entry-main"><span class="entry-title">${esc(youOr(g, p.from))} paid ${esc(youOr(g, p.to, 'you'))}</span><span class="entry-sub">${esc(p.ref ? `UPI ref ${p.ref}` : p.note || 'Settle-up payment')}</span></span>
           <span class="entry-amt"><span class="amt">${fmt(p.amount)}</span></span>
         </button>`;
       }
@@ -1547,6 +1547,7 @@
       <label class="field"><span>Who received it</span><select name="to">${opts(to)}</select></label>
       <label class="field"><span>Amount</span><input name="amount" inputmode="decimal" value="${pre.amt ? esc(rupeesStr(Number(pre.amt))) : ''}" placeholder="₹0" autocomplete="off" autofocus></label>
       <label class="field"><span>Date</span><input type="date" name="date" value="${todayISO()}"></label>
+      <label class="field"><span>UPI reference ID (optional)</span><input name="ref" maxlength="35" placeholder="12-digit UPI Ref No. / UTR" inputmode="numeric" autocomplete="off" autocapitalize="characters" spellcheck="false"><span class="hint">Find it in GPay, PhonePe or Paytm under the payment’s details. Makes the payment easy to verify.</span></label>
       <label class="field"><span>Note (optional)</span><input name="note" maxlength="120" placeholder="Paid by GPay" autocomplete="off"></label>
       <p class="form-error" data-error role="alert"></p>
       <button type="submit" class="btn primary block">Record payment</button>
@@ -1564,10 +1565,18 @@
           if (el.from.value === el.to.value) { err.textContent = 'Pick two different people.'; return; }
           if (!(amt > 0)) { err.textContent = 'Enter the amount paid.'; el.amount.focus(); return; }
           if (amt > MAX_PAISE) { err.textContent = 'That’s more than ₹1 crore. Check the amount.'; return; }
+          const ref = el.ref.value.replace(/\s+/g, '').toUpperCase();
+          if (ref && !/^[A-Z0-9]{6,35}$/.test(ref)) { err.textContent = 'The UPI reference should be letters and numbers only, like 412345678901.'; el.ref.focus(); return; }
+          const dupe = ref && live(g.payments).find((x) => x.ref === ref);
+          if (dupe && !form.dataset.dupeOk) {
+            err.textContent = `This UPI reference is already recorded (${nameOf(g, dupe.from)} → ${nameOf(g, dupe.to)}, ${fmt(dupe.amount)}). Tap Record again if it’s really a different payment.`;
+            form.dataset.dupeOk = '1';
+            return;
+          }
           const t = now();
           const pid = uid();
-          g.payments.push({ id: pid, from: el.from.value, to: el.to.value, amount: amt, date: el.date.value || todayISO(), note: el.note.value.trim().slice(0, 120), createdAt: t, updatedAt: t });
-          logEvent(g, 'pay.add', pid, { f: nameOf(g, el.from.value), to: nameOf(g, el.to.value), a: amt });
+          g.payments.push({ id: pid, from: el.from.value, to: el.to.value, amount: amt, date: el.date.value || todayISO(), note: el.note.value.trim().slice(0, 120), ...(ref ? { ref } : {}), createdAt: t, updatedAt: t });
+          logEvent(g, 'pay.add', pid, { f: nameOf(g, el.from.value), to: nameOf(g, el.to.value), a: amt, ...(ref ? { x: ref } : {}) });
           save();
           closeAllSheets();
           render();
@@ -1585,6 +1594,7 @@
       title: 'Payment',
       body: `<p class="detail-amt">${fmt(p.amount)}</p>
         <p class="detail-meta">${esc(nameOf(g, p.from))} paid ${esc(nameOf(g, p.to))}, ${esc(dateLabel(p.date))}</p>
+        ${p.ref ? `<div class="kv" style="margin-bottom:14px"><span>UPI reference</span><span>${esc(p.ref)} <button type="button" class="btn small ghost" data-act="copy" data-text="${esc(p.ref)}" aria-label="Copy UPI reference">${I.copy(16)}</button></span></div>` : ''}
         ${p.note ? `<div class="note-box">${esc(p.note)}</div>` : ''}
         ${historyHTML(g, p.id)}
         ${canChange(g, p.id) ? `<button type="button" class="btn danger block" data-act="delete-payment" data-id="${p.id}">Delete payment</button>` : `<p class="hint">${NO_PERM}</p>`}`,
@@ -1870,7 +1880,7 @@
     const rows = [head.map(q).join(',')];
     const items = [
       ...live(g.expenses).map((e) => ({ d: e.date, row: [e.date, 'Expense', e.desc, (CAT[e.cat] || CAT.other).label, money(e.amount), Object.entries(e.paid).map(([id, v]) => `${nameOf(g, id)} ${money(v)}`).join('; '), ...ms.map((m) => money(e.owed[m.id] || 0)), e.notes] })),
-      ...live(g.payments).map((p) => ({ d: p.date, row: [p.date, 'Payment', `${nameOf(g, p.from)} paid ${nameOf(g, p.to)}`, '', money(p.amount), nameOf(g, p.from), ...ms.map(() => ''), p.note] })),
+      ...live(g.payments).map((p) => ({ d: p.date, row: [p.date, 'Payment', `${nameOf(g, p.from)} paid ${nameOf(g, p.to)}`, '', money(p.amount), nameOf(g, p.from), ...ms.map(() => ''), [p.ref ? `UPI ref ${p.ref}` : '', p.note].filter(Boolean).join('; ')] })),
     ].sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
     items.forEach((it) => rows.push(it.row.map(q).join(',')));
     download(`${slug(g.name)}-expenses.csv`, '﻿' + rows.join('\r\n'), 'text/csv;charset=utf-8');
