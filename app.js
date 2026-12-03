@@ -417,7 +417,7 @@
     return out.sort((x, y) => y.amount - x.amount);
   }
 
-  const transfersFor = (g) => (state.settings.simplify ? simplify(balances(g)) : pairwise(g));
+  const transfersFor = (g) => simplify(balances(g));
   const totalSpend = (g) => live(g.expenses).reduce((a, e) => a + e.amount, 0);
   const memberUsed = (g, id) =>
     live(g.expenses).some((e) => (e.paid && e.paid[id]) || (e.owed && e.owed[id])) ||
@@ -639,6 +639,11 @@
     download: (s) => svg('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', s),
     clock: (s) => svg('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>', s),
     user: (s) => svg('<circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1-3.8 3.9-6 7.5-6s6.5 2.2 7.5 6"/>', s),
+    next: (s) => svg('<path d="M9 6l6 6-6 6"/>', s),
+    pencil: (s) => svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>', s),
+    upload: (s) => svg('<path d="M12 20V9M7 14l5-5 5 5M5 4h14"/>', s),
+    link: (s) => svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>', s),
+    exit: (s) => svg('<path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/>', s),
   };
   function avatarHTML(name, pic, size = '') {
     return `<span class="avatar ${size}" aria-hidden="true"><span>${esc(initials(name || '?'))}</span>${pic ? `<img src="${esc(pic)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()">` : ''}</span>`;
@@ -798,10 +803,10 @@
       return;
     }
     document.title = `${g.name} · ${APP_NAME}`;
+    if (!['expenses', 'balances', 'activity', 'group'].includes(ui.tab)) ui.tab = 'expenses';
     const tabs = [
       ['expenses', 'Expenses', I.receipt],
       ['balances', 'Settle up', I.swap],
-      ['stats', 'Stats', I.chart],
       ['activity', 'Activity', I.clock],
       ['group', 'Group', I.people],
     ];
@@ -831,6 +836,7 @@
             <span class="t-text"><span class="t-name">${esc(g.name)}</span><span class="t-sub">${ms.length} ${ms.length === 1 ? 'person' : 'people'}<span data-sync>${syncLabel() ? `, ${syncLabel()}` : ''}</span></span></span>
             ${I.down(18)}
           </button>
+          ${ms.length >= 2 ? `<button type="button" class="btn marigold top-add" data-act="add-expense">${I.plus(18)}Add expense</button>` : ''}
           <button type="button" class="icon-btn" data-act="share-trip" aria-label="Share trip with friends" title="Share trip">${I.share()}</button>
           <button type="button" class="icon-btn acct-btn" data-act="account" aria-label="${state.account ? `Account, signed in as ${esc(state.account.name)}` : 'Sign in'}" title="${state.account ? esc(state.account.email) : 'Sign in with Google'}">${state.account ? avatarHTML(state.account.name, state.account.picture, 'sm') : I.user()}</button>
         </header>
@@ -839,7 +845,8 @@
       <nav class="tabbar" aria-label="Sections">
         ${tabs.map(([id, label, ic]) => `<button type="button" data-act="tab" data-tab="${id}" ${ui.tab === id ? 'aria-current="page"' : ''}>${ic(22)}<span>${label}</span></button>`).join('')}
       </nav>
-      <button type="button" class="fab" data-act="add-expense">${I.plus(20)}Add expense</button>`;
+      ${ui.tab === 'expenses' && ms.length >= 2 ? `<button type="button" class="fab" data-act="add-expense">${I.plus(20)}Add expense</button>` : ''}`;
+    document.body.classList.toggle('has-fab', ui.tab === 'expenses' && ms.length >= 2);
     bindView(g);
     refreshLink(g);
     renderGoogleButtons(app);
@@ -847,7 +854,6 @@
 
   function renderTab(g) {
     if (ui.tab === 'balances') return renderBalances(g);
-    if (ui.tab === 'stats') return renderStats(g);
     if (ui.tab === 'group') return renderGroupTab(g);
     if (ui.tab === 'activity') return renderActivity(g);
     return renderExpenses(g);
@@ -948,50 +954,42 @@
     return `${who} paid for ${n === 1 ? (Object.keys(e.owed)[0] === ids[0] ? 'themselves' : nameOf(g, Object.keys(e.owed)[0])) : n}`;
   }
 
+
   function renderExpenses(g) {
     const ms = members(g);
     const me = meOf(g);
     const net = balances(g);
     const exps = live(g.expenses);
     const total = totalSpend(g);
-    let you;
+    let you = '';
     if (me) {
       const v = net[me] || 0;
       you = `<div class="s-you">
-        ${v > 0 ? `<p class="get">You get back <b>${fmt(v)}</b></p>` : v < 0 ? `<p class="owe">You owe <b>${fmt(-v)}</b></p>` : '<p>You’re all settled up</p>'}
-        ${simplify(net).length ? '<button type="button" class="btn small" data-act="tab" data-tab="balances">Settle up</button>' : ''}
+        <p class="${v > 0 ? 'get' : v < 0 ? 'owe' : ''}">${v > 0 ? `You get back <b>${fmt(v)}</b>` : v < 0 ? `You owe <b>${fmt(-v)}</b>` : 'You’re all settled up'}</p>
+        ${v ? '<button type="button" class="btn small" data-act="tab" data-tab="balances">Settle up</button>' : ''}
       </div>`;
     } else if (ms.length) {
-      you = `<div class="s-you whoami" style="display:block"><p>Which one is you? Tap your name to see what you owe.</p>
-        <div class="chips wrap">${ms.map((m) => `<button type="button" class="chip" data-act="set-me" data-id="${m.id}">${esc(m.name)}</button>`).join('')}</div></div>`;
-    } else you = '';
-
+      const claimable = ms.filter((m) => !m.gEmail || !state.account || m.gEmail.toLowerCase() === myEmail());
+      you = `<div class="s-you whoami"><p>Which one is you?</p>
+        <div class="chips wrap">${claimable.map((m) => `<button type="button" class="chip" data-act="set-me" data-id="${m.id}">${esc(m.name)}</button>`).join('')}
+        ${state.account ? '<button type="button" class="chip" data-act="add-me">I’m not on the list</button>' : ''}</div></div>`;
+    }
     const summary = `<section class="summary" aria-label="Trip summary">
-      <p class="s-label">Total trip spend</p>
-      <p class="s-total">${fmt(total)}</p>
-      <p class="s-meta">${exps.length} expense${exps.length === 1 ? '' : 's'}, ${ms.length} ${ms.length === 1 ? 'person' : 'people'}${ms.length ? `, about ${fmt(Math.round(total / ms.length))} each` : ''}</p>
+      <div class="s-row">
+        <div><p class="s-label">Total spent</p><p class="s-total">${fmt(total)}</p></div>
+        ${exps.length ? `<button type="button" class="s-link" data-act="stats">${I.chart(18)}<span>Breakdown</span></button>` : ''}
+      </div>
       ${you}
-    </section>` + (GOOGLE_ON && !state.account && !state.settings.hideNudge ? `<div class="nudge">
-      <p class="nudge-text"><b>Sign in with Google</b><span>So everyone can see who added, edited or deleted what.</span></p>
-      <button type="button" class="icon-btn" data-act="dismiss-nudge" aria-label="Hide this">${I.close(18)}</button>
-      <div class="gslot" data-gbtn="signin_with"><span class="hint">Loading Google sign-in…</span></div>
-    </div>` : '');
-
+    </section>`;
     if (ms.length < 2) {
-      return summary + `<div class="empty"><div class="e-art">👥</div><h3>Add your friends first</h3><p>Splitting needs at least two people. Add everyone who’s on this trip.</p><button type="button" class="btn primary" data-act="add-member">Add a person</button></div>`;
+      return summary + `<div class="empty"><h3>Add your friends</h3><p>You need at least two people to split.</p><button type="button" class="btn primary" data-act="add-member">${I.plus(18)}Add a person</button></div>`;
     }
-    if (!exps.length && !live(g.payments).length) {
-      return summary + `<div class="empty"><div class="e-art">🧾</div><h3>No expenses yet</h3><p>Add the first one: the train tickets, the hostel, tonight’s thali. Everyone’s share is worked out for you.</p><button type="button" class="btn primary" data-act="add-expense">Add expense</button></div>`;
+    const count = exps.length + live(g.payments).length;
+    if (!count) {
+      return summary + `<div class="empty"><h3>No expenses yet</h3><p>Tap <b>Add expense</b> below. Everyone’s share is worked out for you.</p></div>`;
     }
-    const usedCats = CATEGORIES.filter((c) => exps.some((e) => e.cat === c.id));
-    const toolbar = `<div class="toolbar">
-      <label class="search"><span class="sr-only">Search expenses</span>${I.search(18)}<input type="search" id="q" placeholder="Search expenses" value="${esc(ui.search)}" autocomplete="off" enterkeyhint="search"></label>
-      ${usedCats.length > 1 ? `<div class="chips scroll" role="group" aria-label="Filter by category">
-        <button type="button" class="chip" data-act="cat-filter" data-id="all" aria-pressed="${ui.cat === 'all'}">All</button>
-        ${usedCats.map((c) => `<button type="button" class="chip" data-act="cat-filter" data-id="${c.id}" aria-pressed="${ui.cat === c.id}">${c.emoji} ${c.label}</button>`).join('')}
-      </div>` : ''}
-    </div>`;
-    return summary + toolbar + `<div id="ledger">${renderLedger(g)}</div>`;
+    const search = count > 5 ? `<label class="search"><span class="sr-only">Search expenses</span>${I.search(18)}<input type="search" id="q" placeholder="Search" value="${esc(ui.search)}" autocomplete="off" enterkeyhint="search"></label>` : '';
+    return summary + search + `<div id="ledger">${renderLedger(g)}</div>`;
   }
 
   function renderLedger(g) {
@@ -1043,58 +1041,60 @@
   }
 
   // --- Balances tab
+
   function renderBalances(g) {
     const ms = members(g);
     const net = balances(g);
-    const tr = transfersFor(g);
+    const tr = simplify(net);
     const me = meOf(g);
-    const transfers = tr.length
+    const cards = tr.length
       ? tr.map((t) => {
           const to = member(g, t.to) || {};
           const data = `data-from="${t.from}" data-to="${t.to}" data-amt="${t.amount}"`;
           return `<div class="transfer">
-            <div class="t-top"><p class="t-who"><b>${esc(youOr(g, t.from))}</b><span class="t-arrow" aria-label="pays">→</span><b>${esc(youOr(g, t.to))}</b></p><span class="t-amt">${fmt(t.amount)}</span></div>
-            <div class="btn-row">
-              ${to.upi ? `<button type="button" class="btn small marigold" data-act="upi" ${data}>${I.qr(18)}Pay by UPI</button>` : `<button type="button" class="btn small" data-act="edit-member" data-id="${t.to}">Add ${esc(to.name || '')}’s UPI ID</button>`}
-              <button type="button" class="btn small" data-act="remind" ${data}>${I.chat(18)}Remind</button>
-              <button type="button" class="btn small" data-act="settle" ${data}>${I.check(18)}Mark paid</button>
+            <div class="t-top"><p class="t-who"><b>${esc(youOr(g, t.from))}</b> ${t.from === me ? 'pay' : 'pays'} <b>${esc(youOr(g, t.to, 'you'))}</b></p><span class="t-amt">${fmt(t.amount)}</span></div>
+            <div class="t-actions">
+              ${to.upi ? `<button type="button" class="btn primary" data-act="upi" ${data}>Pay via UPI</button>` : ''}
+              <button type="button" class="btn" data-act="settle" ${data}>Mark paid</button>
+              <button type="button" class="icon-btn bordered" data-act="remind" ${data} aria-label="Remind ${esc(nameOf(g, t.from))} on WhatsApp" title="Remind on WhatsApp">${I.chat(20)}</button>
             </div>
+            ${to.upi ? '' : `<p class="t-note">${t.to === me ? 'Add your UPI ID so friends can pay you in one tap.' : `No UPI ID for ${esc(to.name || '')} yet.`}${canEditMember(g, t.to) ? ` <button type="button" class="linkish" data-act="edit-member" data-id="${t.to}">Add${t.to === me ? '' : ' it'}</button>` : ''}</p>`}
           </div>`;
         }).join('')
-      : `<div class="settled"><div class="e-art">🎉</div><h3>All settled up</h3><p>Nobody owes anybody. Enjoy Goa.</p></div>`;
+      : `<div class="settled"><div class="e-art">🎉</div><h3>All settled up</h3><p>Nobody owes anybody.</p></div>`;
     const maxAbs = Math.max(1, ...ms.map((m) => Math.abs(net[m.id] || 0)));
     const nets = ms.map((m) => {
       const v = net[m.id] || 0;
-      const w = (Math.abs(v) / maxAbs) * 48;
       const label = v > 0 ? `gets back ${fmt(v)}` : v < 0 ? `owes ${fmt(-v)}` : 'settled';
-      return `<button type="button" class="net-row" data-act="open-person" data-id="${m.id}" aria-label="${esc(m.name)} ${label}" data-tip="${esc(m.name)}: ${label}">
+      return `<button type="button" class="net-row" data-act="open-person" data-id="${m.id}" aria-label="${esc(m.name)} ${label}">
         <span class="net-name">${esc(m.name)}${m.id === me ? ' <span class="tag">You</span>' : ''}<small class="${v > 0 ? 'tone-get' : v < 0 ? 'tone-owe' : ''}">${label}</small></span>
-        <span class="net-track">${v ? `<span class="net-bar ${v > 0 ? 'get' : 'owe'}" style="width:${w}%"></span>` : ''}</span>
+        <span class="net-track">${v ? `<span class="net-bar ${v > 0 ? 'get' : 'owe'}" style="width:${(Math.abs(v) / maxAbs) * 48}%"></span>` : ''}</span>
       </button>`;
     }).join('');
     return `
       <section class="section">
-        <div class="section-head"><h2>Settle up</h2>${tr.length ? `<p>${tr.length === 1 ? '1 payment settles' : `${tr.length} payments settle`} everything</p>` : ''}</div>
-        <div class="panel">${transfers}</div>
-        <button type="button" class="switch" role="switch" aria-checked="${state.settings.simplify}" data-act="toggle-simplify">
-          <span><b>Simplify debts</b><br><span class="hint">Fewest payments. Turn off to see exactly who owes whom.</span></span><span class="track" aria-hidden="true"></span>
-        </button>
-        <div class="btn-row" style="margin-top:6px">
-          <button type="button" class="btn small" data-act="settle">Record a payment</button>
-          <button type="button" class="btn small" data-act="wa-summary">${I.chat(18)}Send summary on WhatsApp</button>
+        <div class="section-head"><h2>Who pays whom</h2></div>
+        <div class="panel">${cards}</div>
+        <div class="btn-row quiet">
+          <button type="button" class="btn small ghost" data-act="settle">${I.plus(16)}Record a payment</button>
+          <button type="button" class="btn small ghost" data-act="wa-summary">${I.chat(16)}Share summary</button>
         </div>
       </section>
       <section class="section">
-        <div class="section-head"><h2>Balances</h2><p>Tap a name for details</p></div>
+        <div class="section-head"><h2>Balances</h2></div>
         <div class="panel">${nets}</div>
       </section>`;
   }
 
-  // --- Stats tab
+  // --- Stats (opened as a sheet from the summary card)
+  function openStats() {
+    const g = G();
+    openSheet({ title: 'Breakdown', body: renderStats(g) });
+  }
   function renderStats(g) {
     const exps = live(g.expenses);
     const ms = members(g);
-    if (!exps.length) return `<div class="empty"><div class="e-art">📊</div><h3>No numbers yet</h3><p>Stats show up once you add a few expenses.</p><button type="button" class="btn primary" data-act="add-expense">Add expense</button></div>`;
+    if (!exps.length) return '<div class="empty"><h3>No numbers yet</h3><p>Add a few expenses first.</p></div>';
     const total = totalSpend(g);
     const byCat = {}, byDay = {}, paid = {}, share = {};
     exps.forEach((e) => {
@@ -1151,63 +1151,50 @@
   }
 
   // --- Group tab
+
   function renderGroupTab(g) {
     const ms = members(g);
     const me = meOf(g);
     const t = state.settings.theme;
-    const installBtn = deferredInstall
-      ? '<button type="button" class="btn small marigold" data-act="install">Install app</button>'
-      : isStandalone() ? '' : `<p class="hint">${/iphone|ipad|ipod/i.test(navigator.userAgent) ? 'To install: tap Share in Safari, then “Add to Home Screen”.' : 'To install: open your browser menu and choose “Install app” or “Add to Home screen”.'}</p>`;
+    const admins = adminEmails(g);
+    const row = (act, icon, label, extra = '', cls = '') => `<button type="button" class="menu-row ${cls}" data-act="${act}" ${extra}>${icon}<span>${label}</span></button>`;
+    const install = deferredInstall ? row('install', I.download(20), 'Install app') : '';
     return `
       <section class="section">
-        <div class="section-head"><h2>People</h2><button type="button" class="btn small" data-act="add-member">${I.plus(18)}Add person</button></div>
+        <div class="section-head"><h2>People</h2><button type="button" class="btn small" data-act="add-member">${I.plus(18)}Add</button></div>
         <div class="panel">
-          ${ms.map((m) => `<button type="button" class="row" data-act="edit-member" data-id="${m.id}">
+          ${ms.map((m) => `<button type="button" class="row" data-act="open-person" data-id="${m.id}">
             ${avatarHTML(m.name, m.gPic)}
-            <span class="r-main"><span class="r-title">${esc(m.name)}${m.id === me ? '<span class="tag">You</span>' : ''}${GOOGLE_ON && m.gEmail && adminEmails(g).includes(m.gEmail.toLowerCase()) ? ' <span class="tag">Admin</span>' : ''}</span><span class="r-sub">${m.upi ? `UPI ${esc(m.upi)}` : 'No UPI ID yet'}${m.phone ? `, ${esc(m.phone)}` : ''}</span>${m.gEmail ? `<span class="r-sub">Google: ${esc(m.gEmail)}</span>` : ''}</span>
-            <span class="r-end hint">Edit</span>
+            <span class="r-main">
+              <span class="r-title"><span class="r-name">${esc(m.name)}</span>${m.id === me ? '<span class="tag">You</span>' : ''}${GOOGLE_ON && m.gEmail && admins.includes(m.gEmail.toLowerCase()) ? '<span class="tag soft">Admin</span>' : ''}</span>
+              <span class="r-sub">${m.upi ? esc(m.upi) : 'No UPI ID'}</span>
+            </span>
+            <span class="r-end" aria-hidden="true">${I.next(18)}</span>
           </button>`).join('') || '<p class="hint" style="padding:14px 0">No one here yet.</p>'}
         </div>
-        ${ms.length ? `<label class="field" style="margin-top:14px"><span>This phone belongs to</span>
-          <select data-act-change="set-me"><option value="">Choose your name</option>${ms.map((m) => `<option value="${m.id}" ${m.id === me ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>` : ''}
       </section>
-      ${GOOGLE_ON ? renderAdmins(g) : ''}
       <section class="section">
-        <div class="section-head"><h2>Share with friends</h2></div>
-        <div class="panel pad">
-          <p style="margin-bottom:12px">Send the trip link to your group. Anyone who opens it gets a copy on their phone. When they add expenses, they send their link back and you open it: new entries merge in, nothing gets lost.</p>
-          <div class="btn-row">
-            <button type="button" class="btn primary" data-act="share-trip">${I.share(18)}Share trip link</button>
-            <button type="button" class="btn" data-act="import-link">Open a friend’s link</button>
-          </div>
+        <button type="button" class="btn primary block" data-act="share-trip">${I.share(18)}Invite friends</button>
+        <p class="hint center" style="margin-top:8px">${API_ON ? 'They sign in with Google and see every change live.' : 'Friends open the link to get a copy of this trip.'}</p>
+      </section>
+      <section class="section">
+        <div class="menu">
+          ${isAdmin(g) ? row('edit-trip', I.pencil(20), 'Rename trip') : ''}
+          ${row('wa-summary', I.chat(20), 'Share summary on WhatsApp')}
+          ${row('export-csv', I.download(20), 'Download spreadsheet')}
+          ${row('backup', I.download(20), 'Download backup')}
+          ${row('restore', I.upload(20), 'Restore a backup')}
+          ${API_ON ? '' : row('import-link', I.link(20), 'Open a friend’s link')}
+          ${install}
+          ${row('new-trip', I.plus(20), 'Start a new trip')}
+          ${row('delete-trip', I.exit(20), API_ON ? 'Leave this trip' : 'Delete this trip', '', 'danger')}
         </div>
       </section>
       <section class="section">
-        <div class="section-head"><h2>Export</h2></div>
-        <div class="btn-row">
-          <button type="button" class="btn" data-act="wa-summary">${I.chat(18)}WhatsApp summary</button>
-          <button type="button" class="btn" data-act="export-csv">${I.download(18)}Spreadsheet (CSV)</button>
-          <button type="button" class="btn" data-act="backup">${I.download(18)}Backup all trips</button>
-          <button type="button" class="btn" data-act="restore">Restore backup</button>
-        </div>
-      </section>
-      <section class="section">
-        <div class="section-head"><h2>Trip</h2></div>
-        <div class="btn-row">
-          ${isAdmin(g) ? '<button type="button" class="btn" data-act="edit-trip">Rename trip</button>' : ''}
-          <button type="button" class="btn" data-act="new-trip">${I.plus(18)}New trip</button>
-          <button type="button" class="btn danger" data-act="delete-trip">Delete trip</button>
-        </div>
-      </section>
-      <section class="section">
-        <div class="section-head"><h2>Appearance</h2></div>
         <div class="seg" role="group" aria-label="Theme">
           ${[['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button type="button" data-act="set-theme" data-v="${v}" aria-pressed="${t === v}">${l}</button>`).join('')}
         </div>
-      </section>
-      <section class="section">
-        <div class="section-head"><h2>App</h2></div>
-        <div class="stack">${installBtn}<p class="hint">Your data stays on this device. Nothing is uploaded anywhere. Download a backup now and then.</p></div>
+        <p class="hint center" style="margin-top:12px">${API_ON ? 'Saved to the cloud and on this phone.' : 'Saved on this phone only. Download a backup now and then.'}</p>
       </section>`;
   }
 
@@ -1274,9 +1261,7 @@
     const body = `<form class="xform" novalidate>
       <label class="amount-field"><span class="rupee" aria-hidden="true">₹</span><input name="amount" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Amount in rupees" value="${esc(f.amount)}" autofocus></label>
       <p class="calc" data-calc aria-live="polite"></p>
-      <label class="field"><span>What was it for?</span><input name="desc" maxlength="60" placeholder="Dinner, cab, hostel, posters…" value="${esc(f.desc)}" autocomplete="off" enterkeyhint="next"></label>
-      <div class="field"><span id="cat-l">Category</span><div class="chips scroll" data-cats role="radiogroup" aria-labelledby="cat-l">${CATEGORIES.map((c) => `<button type="button" class="chip" role="radio" data-cat="${c.id}" aria-checked="${c.id === f.cat}">${c.emoji} ${c.label}</button>`).join('')}</div></div>
-      <label class="field"><span>Date</span><input type="date" name="date" value="${esc(f.date)}" max="2100-12-31"></label>
+      <label class="field"><span>For</span><input name="desc" maxlength="60" placeholder="Dinner, cab, hostel…" value="${esc(f.desc)}" autocomplete="off" enterkeyhint="done"></label>
       <fieldset class="field"><legend>Paid by</legend>
         <div class="chips wrap" data-payers role="radiogroup" aria-label="Paid by"></div>
         <div data-multi></div>
@@ -1285,18 +1270,32 @@
         <div class="seg" role="tablist" aria-label="Split type">${SPLIT_TYPES.map((t) => `<button type="button" role="tab" data-split="${t.id}" aria-selected="${t.id === f.splitType}">${t.label}</button>`).join('')}</div>
         <div data-splitbox></div>
       </fieldset>
-      <label class="field"><span>Note (optional)</span><textarea name="notes" rows="2" maxlength="300" placeholder="Bill photo is with Amruta, etc.">${esc(f.notes)}</textarea></label>
+      <details class="more" ${existing && (existing.notes || existing.date !== todayISO()) ? 'open' : ''}>
+        <summary><span>Category, date, note</span><span class="more-sum" data-more-sum></span></summary>
+        <div class="field"><span id="cat-l">Category</span><div class="chips wrap" data-cats role="radiogroup" aria-labelledby="cat-l">${CATEGORIES.map((c) => `<button type="button" class="chip" role="radio" data-cat="${c.id}" aria-checked="${c.id === f.cat}">${c.emoji} ${c.label}</button>`).join('')}</div></div>
+        <label class="field"><span>Date</span><input type="date" name="date" value="${esc(f.date)}" max="2100-12-31"></label>
+        <label class="field"><span>Note <span class="opt">optional</span></span><textarea name="notes" rows="2" maxlength="300" placeholder="Anything to remember">${esc(f.notes)}</textarea></label>
+      </details>
       <p class="form-error" data-error role="alert"></p>
-      <button type="submit" class="btn primary block">${existing ? 'Save changes' : 'Save expense'}</button>
     </form>`;
+    const formId = `xform-${now()}`;
 
     openSheet({
       title: existing ? 'Edit expense' : 'Add expense',
-      body,
+      body: body.replace('<form class="xform"', `<form class="xform" id="${formId}"`),
+      foot: `<button type="submit" form="${formId}" class="btn primary block">${existing ? 'Save changes' : 'Save expense'}</button>`,
       replace,
       onMount(wrap) {
         const form = $('form', wrap);
         const el = form.elements;
+        const moreSum = () => {
+          const c = CAT[f.cat] || CAT.other;
+          const box = $('[data-more-sum]', form);
+          if (box) box.textContent = `${c.emoji} ${c.label}, ${dateLabel(f.date)}${f.notes.trim() ? ', note' : ''}`;
+        };
+        form.addEventListener('input', moreSum);
+        form.addEventListener('click', () => setTimeout(moreSum));
+        setTimeout(moreSum);
 
         function drawPayers() {
           $('[data-payers]', form).innerHTML =
@@ -1633,26 +1632,42 @@
     window.open(waLink(text, from.phone), '_blank', 'noopener');
   }
 
-  function openPerson(id) {
+
+  function openPerson(id, { replace = false } = {}) {
     const g = G();
     const m = member(g, id);
     if (!m) return;
-    let paid = 0, share = 0, sent = 0, recv = 0;
+    const me = meOf(g);
+    let paid = 0, share = 0;
     live(g.expenses).forEach((e) => { paid += e.paid[id] || 0; share += e.owed[id] || 0; });
-    live(g.payments).forEach((p) => { if (p.from === id) sent += p.amount; if (p.to === id) recv += p.amount; });
-    const net = paid - share + sent - recv;
-    const pw = pairwise(g).filter((t) => t.from === id || t.to === id);
+    const net = balances(g)[id] || 0;
+    const tr = simplify(balances(g)).filter((t) => t.from === id || t.to === id);
+    const email = (m.gEmail || '').toLowerCase();
+    const admin = GOOGLE_ON && !!email && adminEmails(g).includes(email);
+    const main = admin && SUPER_ADMINS.includes(email);
+    const canAdmin = GOOGLE_ON && isAdmin(g) && !!email && !main && email !== myEmail();
+    const claimable = !me && (!email || email === myEmail());
     openSheet({
       title: m.name,
-      body: `<p class="detail-amt ${net > 0 ? 'tone-get' : net < 0 ? 'tone-owe' : ''}">${net > 0 ? `Gets back ${fmt(net)}` : net < 0 ? `Owes ${fmt(-net)}` : 'Settled up'}</p>
-        <div class="detail-list" style="margin-top:12px">
+      replace,
+      body: `<div class="person-head">${avatarHTML(m.name, m.gPic, 'lg')}
+          <p class="tags">${m.id === me ? '<span class="tag">You</span>' : ''}${main ? '<span class="tag soft">Main admin</span>' : admin ? '<span class="tag soft">Admin</span>' : ''}</p>
+          <p class="person-bal ${net > 0 ? 'tone-get' : net < 0 ? 'tone-owe' : ''}">${net > 0 ? `Gets back ${fmt(net)}` : net < 0 ? `Owes ${fmt(-net)}` : 'Settled up'}</p></div>
+        <div class="detail-list">
+          <div class="kv"><span>UPI ID</span><span>${m.upi ? `${esc(m.upi)} <button type="button" class="btn small ghost" data-act="copy" data-text="${esc(m.upi)}" aria-label="Copy UPI ID">${I.copy(16)}</button>` : '<span class="hint">Not added</span>'}</span></div>
+          ${m.phone ? `<div class="kv"><span>WhatsApp</span><span>${esc(m.phone)}</span></div>` : ''}
+          ${email ? `<div class="kv"><span>Google</span><span class="wrap-any">${esc(email)}</span></div>` : ''}
           <div class="kv"><span>Paid for the group</span><span>${fmt(paid)}</span></div>
-          <div class="kv"><span>Their share of costs</span><span>${fmt(share)}</span></div>
-          <div class="kv"><span>Payments sent</span><span>${fmt(sent)}</span></div>
-          <div class="kv"><span>Payments received</span><span>${fmt(recv)}</span></div>
+          <div class="kv"><span>Their share</span><span>${fmt(share)}</span></div>
+          ${tr.map((t) => `<div class="kv"><span>${t.from === id ? `Pays ${esc(nameOf(g, t.to))}` : `Gets from ${esc(nameOf(g, t.from))}`}</span><span class="${t.from === id ? 'tone-owe' : 'tone-get'}">${fmt(t.amount)}</span></div>`).join('')}
         </div>
-        ${pw.length ? `<div class="detail-list"><h3>Who they settle with</h3>${pw.map((t) => `<div class="kv"><span>${t.from === id ? `Owes ${esc(nameOf(g, t.to))}` : `${esc(nameOf(g, t.from))} owes them`}</span><span class="${t.from === id ? 'tone-owe' : 'tone-get'}">${fmt(t.amount)}</span></div>`).join('')}</div>` : ''}
-        <button type="button" class="btn block" data-act="edit-member" data-id="${m.id}">Edit ${esc(m.name)}</button>`,
+        <div class="stack">
+          ${canEditMember(g, id) ? `<button type="button" class="btn block" data-act="edit-member" data-id="${id}">${I.pencil(18)}Edit details</button>` : ''}
+          ${canAdmin ? (admin ? `<button type="button" class="btn block" data-act="remove-admin" data-email="${esc(email)}">Remove admin</button>` : `<button type="button" class="btn block" data-act="make-admin" data-email="${esc(email)}">Make admin</button>`) : ''}
+          ${GOOGLE_ON && isAdmin(g) && !email ? '<p class="hint">To make them an admin, add their Gmail in Edit details.</p>' : ''}
+          ${claimable ? `<button type="button" class="btn block" data-act="set-me" data-id="${id}">This is me</button>` : ''}
+        </div>
+        ${historyHTML(g, id)}`,
     });
   }
 
@@ -1666,18 +1681,16 @@
       replace,
       body: `<form novalidate>
         <label class="field"><span>Name</span><input name="name" maxlength="30" value="${esc(m ? m.name : '')}" placeholder="Name" autocomplete="off" autofocus></label>
-        <label class="field"><span>UPI ID (optional)</span><input name="upi" maxlength="60" value="${esc(m ? m.upi : '')}" placeholder="name@okaxis" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="email"><span class="hint">So friends can pay them with one tap.</span></label>
-        <label class="field"><span>WhatsApp number (optional)</span><input type="tel" name="phone" maxlength="15" value="${esc(m ? m.phone : '')}" placeholder="98XXXXXXXX" autocomplete="off"><span class="hint">For reminders. 10-digit Indian numbers get +91 added.</span></label>
-        ${GOOGLE_ON && isAdmin(g) ? `<label class="field"><span>Gmail (optional)</span><input type="email" name="gmail" maxlength="80" value="${esc(m ? m.gEmail || '' : '')}" placeholder="friend@gmail.com" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="email"><span class="hint">Links this name to their Google account, so they can be made admin before they sign in.</span></label>`
+        <label class="field"><span>UPI ID <span class="opt">optional</span></span><input name="upi" maxlength="60" value="${esc(m ? m.upi : '')}" placeholder="name@okaxis" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="email"></label>
+        <label class="field"><span>WhatsApp number <span class="opt">optional</span></span><input type="tel" name="phone" maxlength="15" value="${esc(m ? m.phone : '')}" placeholder="98XXXXXXXX" autocomplete="off"></label>
+        ${GOOGLE_ON && isAdmin(g) ? `<label class="field"><span>Gmail <span class="opt">optional</span></span><input type="email" name="gmail" maxlength="80" value="${esc(m ? m.gEmail || '' : '')}" placeholder="friend@gmail.com" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="email"><span class="hint">Needed to make them an admin.</span></label>`
           : m && m.gEmail ? `<div class="kv" style="margin-bottom:14px"><span>Google account</span><span>${esc(m.gEmail)}</span></div>` : ''}
-        ${m && GOOGLE_ON ? memberAdminHTML(g, m) : ''}
         <p class="form-error" data-error role="alert"></p>
         <div class="stack">
           <button type="submit" class="btn primary block">${m ? 'Save' : 'Add person'}</button>
-          ${m && meOf(g) !== m.id ? `<button type="button" class="btn block" data-act="set-me" data-id="${m.id}">This is me</button>` : ''}
+          ${m ? '<button type="button" class="btn ghost block" data-close>Cancel</button>' : ''}
           ${m && !isAdmin(g) ? '' : m ? (canDelete ? `<button type="button" class="btn danger block" data-act="delete-member" data-id="${m.id}">Remove ${esc(m.name)}</button>` : '<p class="hint">People who are part of an expense or payment can’t be removed. Delete or edit those entries first.</p>') : ''}
         </div>
-        ${m ? historyHTML(g, m.id) : ''}
       </form>`,
       onMount(wrap) {
         const form = $('form', wrap);
@@ -1711,8 +1724,9 @@
             logEvent(g, 'mem.add', nid, { t: gmail ? `${name} (${gmail})` : name });
           }
           save();
-          closeSheet();
           render();
+          if (m && replace) openPerson(m.id, { replace: true });
+          else closeSheet();
           toast(m ? 'Saved' : `${name} added`);
         });
       },
@@ -1934,9 +1948,9 @@
   function confirmDeleteTrip() {
     const g = G();
     openSheet({
-      title: `Delete ${g.name}?`,
-      body: `<p style="margin-bottom:16px">This removes the trip and its ${live(g.expenses).length} expenses from this phone. Friends keep their own copies. Download a backup first if you might need it.</p>
-        <div class="stack"><button type="button" class="btn danger block" data-act="delete-trip-yes">Delete trip</button><button type="button" class="btn block" data-close>Keep it</button></div>`,
+      title: API_ON ? `Leave ${g.name}?` : `Delete ${g.name}?`,
+      body: `<p style="margin-bottom:16px">${API_ON ? 'The trip disappears from your phone and you stop getting its updates. Everyone else keeps it. To come back, open the invite link again.' : `This removes the trip and its ${live(g.expenses).length} expenses from this phone. Friends keep their own copies.`}</p>
+        <div class="stack"><button type="button" class="btn danger block" data-act="delete-trip-yes">${API_ON ? 'Leave trip' : 'Delete trip'}</button><button type="button" class="btn block" data-close>Cancel</button></div>`,
     });
   }
 
@@ -2127,8 +2141,8 @@
     const m = members(g).find((x) => x.gEmail && x.gEmail.toLowerCase() === email);
     logEvent(g, 'admin.add', m ? m.id : '', { t: m ? `${m.name} (${email})` : email });
     save();
-    closeAllSheets();
     render();
+    if (m && sheetStack.length) openPerson(m.id, { replace: true });
     toast(`${m ? m.name : email} is now an admin`);
   }
   function removeAdmin(g, email) {
@@ -2137,8 +2151,8 @@
     const m = members(g).find((x) => x.gEmail && x.gEmail.toLowerCase() === email);
     logEvent(g, 'admin.del', m ? m.id : '', { t: m ? `${m.name} (${email})` : email });
     save();
-    closeAllSheets();
     render();
+    if (m && sheetStack.length) openPerson(m.id, { replace: true });
     toast('Admin removed');
   }
 
@@ -2352,7 +2366,7 @@
       closeAllSheets();
       ui.tab = 'expenses';
       render();
-      toast(`${g.name} deleted`);
+      toast(API_ON ? `You left ${g.name}` : `${g.name} deleted`);
     },
     'add-expense': () => openExpenseForm(null),
     'open-expense': (d) => openExpenseDetail(d.id),
@@ -2394,6 +2408,24 @@
       toast(`${m.name} removed`);
     },
     'open-person': (d) => openPerson(d.id),
+    stats: () => openStats(),
+    'add-me': () => {
+      const g = G();
+      const a = state.account;
+      if (!g || !a) return;
+      const taken = (n) => members(g).some((m) => m.name.toLowerCase() === n.toLowerCase());
+      let name = (a.given || a.name || 'Me').slice(0, 30);
+      if (taken(name)) name = (a.name || name).slice(0, 30);
+      if (taken(name)) name = `${name.slice(0, 27)} ${a.email[0].toUpperCase()}`;
+      const id = uid();
+      g.members.push({ id, name, upi: '', phone: '', gEmail: a.email, gPic: a.picture, updatedAt: now() });
+      state.me[g.id] = id;
+      logEvent(g, 'mem.add', id, { t: `${name} (${a.email})` });
+      logEvent(g, 'trip.join', '', {});
+      save();
+      render();
+      toast(`Added you as ${name}`);
+    },
     'toggle-simplify': () => { state.settings.simplify = !state.settings.simplify; save(); render(); },
     'cat-filter': (d) => { ui.cat = d.id; render(); },
     'clear-filters': () => { ui.search = ''; ui.cat = 'all'; render(); },
